@@ -1,0 +1,25 @@
+# .NET / Avalonia
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+
+# Downloaded Core Binaries & Build Outputs (fetched automatically by scripts/fetch-cores.* and CI/CD)
+core-bin/
+dist/
+android/app/src/main/jniLibs/
+android/app/libs/*.aar
+
+# OS / IDE
+.DS_Store
+Thumbs.db

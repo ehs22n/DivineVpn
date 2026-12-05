@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CipherVPN.Desktop.Views.SplashWindow"
+        Title="cipherVPN"
+        Width="460" Height="280"
+        CanResize="False"
+        SystemDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen">
+
+  <Border Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="16" Margin="14"
+          BoxShadow="0 8 28 0 #0F172A1A">
+    <Grid RowDefinitions="*,Auto" Margin="28,26">
+
+      <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14">
+        <Border Width="58" Height="58" CornerRadius="14" Background="#0F172A" HorizontalAlignment="Center">
+          <PathIcon Data="{StaticResource IconShield}" Foreground="#FFFFFF" Width="28" Height="28"/>
+        </Border>
+        <StackPanel Spacing="4" HorizontalAlignment="Center">
+          <TextBlock Text="cipherVPN" FontSize="22" FontWeight="Bold" Foreground="#0F172A" HorizontalAlignment="Center"/>
+          <TextBlock Name="VersionText" Text="v1.0.0 · sing-box 1.14.7" FontSize="12"
+                     FontFamily="Consolas,Monospace" Foreground="#64748B" HorizontalAlignment="Center"/>
+        </StackPanel>
+      </StackPanel>
+
+      <StackPanel Grid.Row="1" Spacing="8">
+        <ProgressBar IsIndeterminate="True" Height="4" Foreground="#0284C7" Background="#E2E8F0"/>
+        <TextBlock Name="StatusText" Text="Starting cipherVPN…" FontSize="12"
+                   FontFamily="Consolas,Monospace" Foreground="#475569" HorizontalAlignment="Center"/>
+      </StackPanel>
+
+    </Grid>
+  </Border>
+</Window>

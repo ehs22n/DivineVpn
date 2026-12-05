@@ -1,0 +1,149 @@
+package com.ciphervpn.app.data
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import com.ciphervpn.app.model.AppSettings
+import com.ciphervpn.app.model.ServerProfile
+import com.ciphervpn.app.model.SubscriptionGroup
+import com.ciphervpn.app.parser.ShareLinkParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.net.URLDecoder
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean
+)
+
+data class SubscriptionResult(
+    val group: SubscriptionGroup,
+    val profiles: List<ServerProfile>
+)
+
+class AppRepository(private val context: Context) {
+
+    private val db = CipherVpnDatabase(context)
+
+    fun ensureMigrated() {
+        db.migrateFromPrefsIfNeeded(context)
+    }
+
+    fun loadSettings(): AppSettings = db.loadSettings()
+
+    fun saveSettings(s: AppSettings) = db.saveSettings(s)
+
+    fun loadProfiles(): List<ServerProfile> = db.loadProfiles()
+
+    fun saveProfiles(list: List<ServerProfile>) = db.saveProfiles(list)
+
+    fun loadSubscriptions(): List<SubscriptionGroup> = db.loadSubscriptions()
+
+    fun saveSubscriptions(list: List<SubscriptionGroup>) = db.saveSubscriptions(list)
+
+    suspend fun fetchSubscription(url: String, customName: String? = null, existingId: String? = null): SubscriptionResult =
+        withContext(Dispatchers.IO) {
+            val cleanUrl = url.trim()
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                setRequestProperty("User-Agent", "sing-box/1.14.7 cipherVPN-Android/1.0")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            val body = conn.inputStream.bufferedReader().readText()
+
+            val headerTitle = conn.getHeaderField("profile-title")?.let { raw ->
+                if (raw.startsWith("base64:", true)) {
+                    ShareLinkParser.tryDecodeBase64(raw.substring(7)) ?: raw
+                } else {
+                    runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+                }
+            }
+            val userInfo = conn.getHeaderField("subscription-userinfo") ?: ""
+            val groupId = existingId ?: java.util.UUID.randomUUID().toString().replace("-", "")
+            val group = SubscriptionGroup(
+                id = groupId,
+                name = customName?.takeIf { it.isNotBlank() } ?: headerTitle ?: URL(cleanUrl).host,
+                url = cleanUrl,
+                lastUpdatedMs = System.currentTimeMillis(),
+                uploadBytes = parseInfo(userInfo, "upload"),
+                downloadBytes = parseInfo(userInfo, "download"),
+                totalBytes = parseInfo(userInfo, "total")
+            )
+            val parsed = ShareLinkParser.parseMany(body, groupId)
+            SubscriptionResult(group, parsed)
+        }
+
+    suspend fun tcpPing(host: String, port: Int, timeoutMs: Int = 3000): Int = withContext(Dispatchers.IO) {
+        if (host.isBlank() || port <= 0) return@withContext -1
+        try {
+            val start = System.currentTimeMillis()
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+            }
+            (System.currentTimeMillis() - start).coerceAtLeast(1L).toInt()
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    suspend fun pingAll(profiles: List<ServerProfile>): Map<String, Int> = coroutineScope {
+        profiles.map { p ->
+            async { p.id to tcpPing(p.server, p.port) }
+        }.awaitAll().toMap()
+    }
+
+    suspend fun testClashDelay(clashPort: Int): Int = withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://www.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 6000
+            }
+            if (conn.responseCode == 200) {
+                JSONObject(conn.inputStream.bufferedReader().readText()).optInt("delay", -1)
+            } else -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    suspend fun loadInstalledApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val apps = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(0)
+        }
+        apps.filter { it.packageName != context.packageName }
+            .map { info ->
+                InstalledAppInfo(
+                    packageName = info.packageName,
+                    label = pm.getApplicationLabel(info).toString(),
+                    isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                )
+            }
+            .sortedWith(compareBy<InstalledAppInfo> { it.isSystem }.thenBy { it.label.lowercase() })
+    }
+
+    private fun parseInfo(raw: String, key: String): Long? {
+        for (part in raw.split(";")) {
+            val eq = part.indexOf('=')
+            if (eq > 0 && part.substring(0, eq).trim().equals(key, true)) {
+                return part.substring(eq + 1).trim().toLongOrNull()
+            }
+        }
+        return null
+    }
+}

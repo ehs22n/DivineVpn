@@ -1,0 +1,463 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using CipherVPN.Core.Models;
+using CipherVPN.Core.Parsers;
+using Microsoft.Data.Sqlite;
+
+namespace CipherVPN.Core.Services;
+
+public sealed class SubscriptionFetchResult
+{
+    public SubscriptionGroup Group { get; set; } = new();
+    public List<ServerProfile> Profiles { get; set; } = new();
+}
+
+public sealed class SubscriptionService
+{
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    static SubscriptionService()
+    {
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("sing-box/1.14.7 cipherVPN/1.0");
+    }
+
+    public async Task<SubscriptionFetchResult> FetchAsync(string url, string? existingId = null, string? customName = null, CancellationToken ct = default)
+    {
+        using var resp = await Http.GetAsync(url.Trim(), ct);
+        resp.EnsureSuccessStatusCode();
+        var body = await resp.Content.ReadAsStringAsync(ct);
+
+        var group = new SubscriptionGroup
+        {
+            Id = existingId ?? Guid.NewGuid().ToString("N"),
+            Url = url.Trim(),
+            Name = !string.IsNullOrWhiteSpace(customName) ? customName.Trim() : ExtractTitle(resp) ?? new Uri(url.Trim()).Host,
+            LastUpdated = DateTime.UtcNow
+        };
+
+        if (resp.Headers.TryGetValues("subscription-userinfo", out var infoVals))
+        {
+            var rawInfo = string.Join(";", infoVals);
+            group.UploadBytes = ParseInfoField(rawInfo, "upload");
+            group.DownloadBytes = ParseInfoField(rawInfo, "download");
+            group.TotalBytes = ParseInfoField(rawInfo, "total");
+            group.ExpireTimestamp = ParseInfoField(rawInfo, "expire");
+        }
+
+        var profiles = ShareLinkParser.ParseMany(body, group.Id);
+        return new SubscriptionFetchResult { Group = group, Profiles = profiles };
+    }
+
+    private static string? ExtractTitle(HttpResponseMessage resp)
+    {
+        if (resp.Headers.TryGetValues("profile-title", out var vals))
+        {
+            var raw = vals.FirstOrDefault()?.Trim();
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                if (raw.StartsWith("base64:", StringComparison.OrdinalIgnoreCase))
+                    return ShareLinkParser.TryDecodeBase64(raw["base64:".Length..]) ?? raw;
+                return Uri.UnescapeDataString(raw);
+            }
+        }
+        return null;
+    }
+
+    private static long? ParseInfoField(string raw, string key)
+    {
+        foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            if (part[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(part[(eq + 1)..].Trim(), out var v))
+                return v;
+        }
+        return null;
+    }
+}
+
+public static class PingService
+{
+    public static async Task<int> TcpPingAsync(string host, int port, int timeoutMs = 3500, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(host) || port <= 0) return -1;
+        try
+        {
+            using var client = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeoutMs);
+            var sw = Stopwatch.StartNew();
+            await client.ConnectAsync(host, port, cts.Token);
+            sw.Stop();
+            return (int)Math.Max(1, sw.ElapsedMilliseconds);
+        }
+        catch { return -1; }
+    }
+
+    public static async Task PingAllAsync(IEnumerable<ServerProfile> profiles, Action<ServerProfile, int>? onResult = null, CancellationToken ct = default)
+    {
+        using var sem = new SemaphoreSlim(12);
+        var tasks = profiles.Select(async p =>
+        {
+            await sem.WaitAsync(ct);
+            try
+            {
+                var rtt = await TcpPingAsync(p.Server, p.Port, 3500, ct);
+                p.LatencyMs = rtt;
+                onResult?.Invoke(p, rtt);
+            }
+            finally { sem.Release(); }
+        });
+        await Task.WhenAll(tasks);
+    }
+}
+
+public sealed class TrafficSnapshot
+{
+    public long UpBytesPerSec { get; set; }
+    public long DownBytesPerSec { get; set; }
+    public long TotalUpBytes { get; set; }
+    public long TotalDownBytes { get; set; }
+    public int ActiveConnections { get; set; }
+}
+
+public sealed class ClashApiClient
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(4) };
+
+    public async Task<int> TestProxyDelayAsync(int clashPort, string tag = "proxy", int timeoutMs = 5000, CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"http://127.0.0.1:{clashPort}/proxies/{Uri.EscapeDataString(tag)}/delay?timeout={timeoutMs}&url=http://www.gstatic.com/generate_204";
+            var json = await _http.GetStringAsync(url, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("delay", out var delayEl) && delayEl.TryGetInt32(out var ms))
+                return ms;
+        }
+        catch { }
+        return -1;
+    }
+
+    public async Task<bool> CloseAllConnectionsAsync(int clashPort, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.DeleteAsync($"http://127.0.0.1:{clashPort}/connections", ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
+    public async Task<TrafficSnapshot?> GetTrafficSnapshotAsync(int clashPort, CancellationToken ct = default)
+    {
+        try
+        {
+            var connJson = await _http.GetStringAsync($"http://127.0.0.1:{clashPort}/connections", ct);
+            using var doc = JsonDocument.Parse(connJson);
+            var root = doc.RootElement;
+            long upTotal = root.TryGetProperty("uploadTotal", out var u) ? u.GetInt64() : 0;
+            long downTotal = root.TryGetProperty("downloadTotal", out var d) ? d.GetInt64() : 0;
+            int count = root.TryGetProperty("connections", out var arr) && arr.ValueKind == JsonValueKind.Array
+                ? arr.GetArrayLength()
+                : 0;
+
+            return new TrafficSnapshot
+            {
+                TotalUpBytes = upTotal,
+                TotalDownBytes = downTotal,
+                ActiveConnections = count
+            };
+        }
+        catch { return null; }
+    }
+}
+
+public sealed class UpdateCheckService
+{
+    private const string LatestReleaseApi = "https://api.github.com/repos/ehs22n/CipherVpn/releases/latest";
+    private const string ReleasesWebPage = "https://github.com/ehs22n/CipherVpn/releases/latest";
+
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
+
+    static UpdateCheckService()
+    {
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("cipherVPN-Updater/1.0");
+        Http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+    }
+
+    public static string GetCurrentAppVersion()
+    {
+        var entry = Assembly.GetEntryAssembly();
+        var info = entry?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plusIdx = info.IndexOf('+');
+            var clean = (plusIdx > 0 ? info[..plusIdx] : info).TrimStart('v', 'V');
+            if (Version.TryParse(NormalizeThreePart(clean), out _))
+                return clean;
+        }
+        var v = entry?.GetName().Version;
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.0.0";
+    }
+
+    public async Task<UpdateInfo?> CheckForUpdateAsync(string? currentVersionOverride = null, CancellationToken ct = default)
+    {
+        var currentVerStr = string.IsNullOrWhiteSpace(currentVersionOverride)
+            ? GetCurrentAppVersion()
+            : currentVersionOverride.TrimStart('v', 'V');
+
+        try
+        {
+            using var resp = await Http.GetAsync(LatestReleaseApi, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            var tagName = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "") : "";
+            var cleanRemote = tagName.Trim().TrimStart('v', 'V');
+            if (string.IsNullOrWhiteSpace(cleanRemote)) return null;
+
+            var htmlUrl = root.TryGetProperty("html_url", out var urlEl) ? (urlEl.GetString() ?? ReleasesWebPage) : ReleasesWebPage;
+            var body = root.TryGetProperty("body", out var bodyEl) ? (bodyEl.GetString() ?? "") : "";
+
+            string? assetUrl = null;
+            string? assetName = null;
+            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            {
+                var expectedToken = OperatingSystem.IsWindows() ? "win-x64" : (OperatingSystem.IsLinux() ? "linux-x64" : "");
+                foreach (var a in assets.EnumerateArray())
+                {
+                    var name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                    var dl = a.TryGetProperty("browser_download_url", out var dEl) ? dEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(expectedToken) &&
+                        name.Contains(expectedToken, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(dl))
+                    {
+                        assetName = name;
+                        assetUrl = dl;
+                        break;
+                    }
+                }
+            }
+
+            var isNewer = CompareVersions(currentVerStr, cleanRemote) < 0;
+            return new UpdateInfo
+            {
+                CurrentVersion = currentVerStr,
+                LatestVersion = cleanRemote,
+                TagName = tagName,
+                ReleaseUrl = htmlUrl,
+                AssetDownloadUrl = assetUrl,
+                AssetName = assetName,
+                ReleaseNotes = body,
+                IsUpdateAvailable = isNewer
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static int CompareVersions(string current, string remote)
+    {
+        if (Version.TryParse(NormalizeThreePart(current), out var cVer) &&
+            Version.TryParse(NormalizeThreePart(remote), out var rVer))
+        {
+            return cVer.CompareTo(rVer);
+        }
+        return string.Compare(current, remote, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeThreePart(string v)
+    {
+        var dash = v.IndexOf('-');
+        var core = dash > 0 ? v[..dash] : v;
+        var parts = core.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length switch
+        {
+            1 => $"{parts[0]}.0.0",
+            2 => $"{parts[0]}.{parts[1]}.0",
+            _ => $"{parts[0]}.{parts[1]}.{parts[2]}"
+        };
+    }
+}
+
+public sealed class StorageService
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+
+    public string DataDirectory { get; }
+    public string DatabasePath { get; }
+    public string LegacyJsonPath { get; }
+    public string ActiveConfigPath { get; }
+
+    public StorageService(string? customDataDirectory = null)
+    {
+        DataDirectory = customDataDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "cipherVPN");
+        Directory.CreateDirectory(DataDirectory);
+        DatabasePath = Path.Combine(DataDirectory, "ciphervpn.db");
+        LegacyJsonPath = Path.Combine(DataDirectory, "state.json");
+        ActiveConfigPath = Path.Combine(DataDirectory, "active-config.json");
+    }
+
+    private SqliteConnection OpenConnection()
+    {
+        var conn = new SqliteConnection($"Data Source={DatabasePath};Pooling=False");
+        conn.Open();
+        return conn;
+    }
+
+    private bool _initialized;
+
+    public void EnsureInitialized()
+    {
+        if (_initialized) return;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS profiles (
+                id TEXT PRIMARY KEY,
+                sort_order INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id TEXT PRIMARY KEY,
+                sort_order INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bypass_domains (
+                id TEXT PRIMARY KEY,
+                sort_order INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bypass_apps (
+                id TEXT PRIMARY KEY,
+                sort_order INTEGER NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """;
+        cmd.ExecuteNonQuery();
+        _initialized = true;
+
+        // Migrate legacy state.json into SQLite once if database is empty
+        if (File.Exists(LegacyJsonPath))
+        {
+            using var checkCmd = conn.CreateCommand();
+            checkCmd.CommandText = "SELECT COUNT(*) FROM settings WHERE key = 'app_settings';";
+            var count = Convert.ToInt64(checkCmd.ExecuteScalar() ?? 0L);
+            if (count == 0)
+            {
+                try
+                {
+                    var legacy = JsonSerializer.Deserialize<AppStateData>(File.ReadAllText(LegacyJsonPath));
+                    if (legacy != null) Save(legacy);
+                }
+                catch { }
+            }
+        }
+    }
+
+    public AppStateData Load()
+    {
+        EnsureInitialized();
+        var state = new AppStateData();
+
+        using var conn = OpenConnection();
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT value FROM settings WHERE key = 'app_settings' LIMIT 1;";
+            var raw = cmd.ExecuteScalar() as string;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                state.Settings = JsonSerializer.Deserialize<AppSettings>(raw) ?? new AppSettings();
+            }
+        }
+
+        state.Profiles = LoadJsonList<ServerProfile>(conn, "profiles");
+        state.Subscriptions = LoadJsonList<SubscriptionGroup>(conn, "subscriptions");
+        state.Settings.BypassDomains = LoadJsonList<BypassDomainRule>(conn, "bypass_domains");
+        state.Settings.BypassApps = LoadJsonList<BypassAppRule>(conn, "bypass_apps");
+
+        return state;
+    }
+
+    public void Save(AppStateData state)
+    {
+        EnsureInitialized();
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        SaveJsonList(conn, tx, "profiles", state.Profiles, p => p.Id);
+        SaveJsonList(conn, tx, "subscriptions", state.Subscriptions, s => s.Id);
+        SaveJsonList(conn, tx, "bypass_domains", state.Settings.BypassDomains, d => d.Id);
+        SaveJsonList(conn, tx, "bypass_apps", state.Settings.BypassApps, a => a.Id);
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT OR REPLACE INTO settings(key, value) VALUES('app_settings', $val);";
+            cmd.Parameters.AddWithValue("$val", JsonSerializer.Serialize(state.Settings, JsonOpts));
+            cmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public void WriteActiveConfig(string configJson)
+    {
+        File.WriteAllText(ActiveConfigPath, configJson, new UTF8Encoding(false));
+    }
+
+    private static List<T> LoadJsonList<T>(SqliteConnection conn, string table)
+    {
+        var list = new List<T>();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT json FROM {table} ORDER BY sort_order ASC;";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var raw = reader.GetString(0);
+            var item = JsonSerializer.Deserialize<T>(raw);
+            if (item != null) list.Add(item);
+        }
+        return list;
+    }
+
+    private static void SaveJsonList<T>(SqliteConnection conn, SqliteTransaction tx, string table, IReadOnlyList<T> items, Func<T, string> idSelector)
+    {
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = $"DELETE FROM {table};";
+            del.ExecuteNonQuery();
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = $"INSERT INTO {table}(id, sort_order, json) VALUES($id, $ord, $json);";
+            ins.Parameters.AddWithValue("$id", idSelector(items[i]));
+            ins.Parameters.AddWithValue("$ord", i);
+            ins.Parameters.AddWithValue("$json", JsonSerializer.Serialize(items[i]));
+            ins.ExecuteNonQuery();
+        }
+    }
+}

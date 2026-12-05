@@ -1,0 +1,156 @@
+name: Release cipherVPN
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Extract Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v', 'V')
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Fetch Windows sing-box core
+        shell: pwsh
+        run: ./scripts/fetch-cores.ps1 -Target windows
+
+      - name: Run Unit Tests
+        run: dotnet test desktop/CipherVPN.sln -c Release
+
+      - name: Publish Windows x64
+        shell: pwsh
+        run: |
+          dotnet publish desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.ver.outputs.version }} `
+            -o dist/windows
+          New-Item -ItemType Directory -Force -Path dist/windows/core | Out-Null
+          Copy-Item core-bin/win-x64/sing-box.exe dist/windows/core/sing-box.exe -Force
+          Compress-Archive -Path dist/windows/* -DestinationPath cipherVPN-win-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: cipherVPN-win-x64.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Extract Version
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch Linux sing-box core
+        run: |
+          chmod +x scripts/fetch-cores.sh
+          ./scripts/fetch-cores.sh linux
+
+      - name: Publish Linux x64
+        run: |
+          dotnet publish desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj \
+            -c Release -r linux-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:Version="${{ steps.ver.outputs.version }}" \
+            -o dist/linux
+          mkdir -p dist/linux/core
+          cp core-bin/linux-x64/sing-box dist/linux/core/sing-box
+          chmod +x dist/linux/cipherVPN dist/linux/core/sing-box
+          cat << 'EOF' > dist/linux/cipherVPN.desktop
+          [Desktop Entry]
+          Name=cipherVPN
+          Comment=Universal Cross-Platform VPN Client
+          Exec=/opt/ciphervpn/cipherVPN
+          Terminal=false
+          Type=Application
+          Categories=Network;Security;
+          EOF
+          tar -czf cipherVPN-linux-x64.tar.gz -C dist/linux .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: cipherVPN-linux-x64.tar.gz
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Extract Android Version
+        id: ver
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          IFS='.' read -r MAJ MIN PAT <<< "${V%%-*}"
+          MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
+          CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+          echo "version_name=$V" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch Android cores
+        run: |
+          chmod +x scripts/fetch-cores.sh
+          ./scripts/fetch-cores.sh android
+
+      - name: Build Android APKs
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon \
+            -PappVersionName="${{ steps.ver.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.ver.outputs.version_code }}"
+          cd ..
+          mkdir -p dist/android
+          for apk in android/app/build/outputs/apk/debug/*.apk; do
+            base=$(basename "$apk")
+            cp "$apk" "dist/android/${base/app-/cipherVPN-}"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: dist/android/*.apk
+
+  publish-release:
+    needs: [ build-windows, build-linux, build-android ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
