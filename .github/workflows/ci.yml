@@ -22,10 +22,10 @@ jobs:
         run: ./scripts/fetch-cores.ps1 -Target windows
 
       - name: Run Unit Tests & sing-box Schema Validation
-        run: dotnet test desktop/CipherVPN.sln -c Release
+        run: dotnet test desktop/DivineVpn.sln -c Release
 
       - name: Verify Desktop Release Build
-        run: dotnet build desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj -c Release
+        run: dotnet build desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj -c Release
 
   android-check:
     runs-on: ubuntu-latest

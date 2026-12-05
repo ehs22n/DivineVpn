@@ -2,8 +2,8 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Out = Join-Path $Root "dist\windows"
 
-Write-Host "Publishing cipherVPN for Windows (win-x64)..."
-dotnet publish (Join-Path $Root "desktop\CipherVPN.Desktop\CipherVPN.Desktop.csproj") `
+Write-Host "Publishing DivineVpn for Windows (win-x64)..."
+dotnet publish (Join-Path $Root "desktop\DivineVpn.Desktop\DivineVpn.Desktop.csproj") `
     -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $Out

@@ -2,8 +2,8 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Out = Join-Path $Root "dist\linux"
 
-Write-Host "Cross-publishing cipherVPN for Linux (linux-x64)..."
-dotnet publish (Join-Path $Root "desktop\CipherVPN.Desktop\CipherVPN.Desktop.csproj") `
+Write-Host "Cross-publishing DivineVpn for Linux (linux-x64)..."
+dotnet publish (Join-Path $Root "desktop\DivineVpn.Desktop\DivineVpn.Desktop.csproj") `
     -c Release -r linux-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $Out
@@ -18,13 +18,13 @@ if (Test-Path $CoreSrc) {
 
 $DesktopEntry = @"
 [Desktop Entry]
-Name=cipherVPN
+Name=DivineVpn
 Comment=Universal Cross-Platform VPN Client (VLESS, Reality, VMess, Trojan, Hysteria2, WireGuard)
-Exec=/opt/ciphervpn/cipherVPN
+Exec=/opt/DivineVpn/DivineVpn
 Terminal=false
 Type=Application
 Categories=Network;Security;
 "@
-[System.IO.File]::WriteAllText((Join-Path $Out "cipherVPN.desktop"), $DesktopEntry, (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText((Join-Path $Out "DivineVpn.desktop"), $DesktopEntry, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "Linux build ready at: $Out"

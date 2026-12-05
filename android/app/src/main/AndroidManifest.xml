@@ -32,7 +32,7 @@
         </activity>
 
         <service
-            android:name=".vpn.CipherVpnService"
+            android:name=".vpn.DivineVpnService"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -45,7 +45,7 @@
         </service>
 
         <service
-            android:name=".vpn.CipherTileService"
+            android:name=".vpn.DivineTileService"
             android:exported="true"
             android:icon="@drawable/ic_vpn_tile"
             android:label="@string/app_name"

@@ -15,5 +15,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "cipherVPN"
+rootProject.name = "DivineVpn"
 include(":app")

@@ -1,4 +1,4 @@
-name: Release cipherVPN
+name: Release DivineVpn
 
 on:
   push:
@@ -31,24 +31,24 @@ jobs:
         run: ./scripts/fetch-cores.ps1 -Target windows
 
       - name: Run Unit Tests
-        run: dotnet test desktop/CipherVPN.sln -c Release
+        run: dotnet test desktop/DivineVpn.sln -c Release
 
       - name: Publish Windows x64
         shell: pwsh
         run: |
-          dotnet publish desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj `
+          dotnet publish desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj `
             -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
             -p:Version=${{ steps.ver.outputs.version }} `
             -o dist/windows
           New-Item -ItemType Directory -Force -Path dist/windows/core | Out-Null
           Copy-Item core-bin/win-x64/sing-box.exe dist/windows/core/sing-box.exe -Force
-          Compress-Archive -Path dist/windows/* -DestinationPath cipherVPN-win-x64.zip -Force
+          Compress-Archive -Path dist/windows/* -DestinationPath DivineVpn-win-x64.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: cipherVPN-win-x64.zip
+          path: DivineVpn-win-x64.zip
 
   build-linux:
     runs-on: ubuntu-latest
@@ -71,29 +71,29 @@ jobs:
 
       - name: Publish Linux x64
         run: |
-          dotnet publish desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj \
+          dotnet publish desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj \
             -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:Version="${{ steps.ver.outputs.version }}" \
             -o dist/linux
           mkdir -p dist/linux/core
           cp core-bin/linux-x64/sing-box dist/linux/core/sing-box
-          chmod +x dist/linux/cipherVPN dist/linux/core/sing-box
-          cat << 'EOF' > dist/linux/cipherVPN.desktop
+          chmod +x dist/linux/DivineVpn dist/linux/core/sing-box
+          cat << 'EOF' > dist/linux/DivineVpn.desktop
           [Desktop Entry]
-          Name=cipherVPN
+          Name=DivineVpn
           Comment=Universal Cross-Platform VPN Client
-          Exec=/opt/ciphervpn/cipherVPN
+          Exec=/opt/DivineVpn/DivineVpn
           Terminal=false
           Type=Application
           Categories=Network;Security;
           EOF
-          tar -czf cipherVPN-linux-x64.tar.gz -C dist/linux .
+          tar -czf DivineVpn-linux-x64.tar.gz -C dist/linux .
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux-dist
-          path: cipherVPN-linux-x64.tar.gz
+          path: DivineVpn-linux-x64.tar.gz
 
   build-android:
     runs-on: ubuntu-latest
@@ -132,7 +132,7 @@ jobs:
           mkdir -p dist/android
           for apk in android/app/build/outputs/apk/debug/*.apk; do
             base=$(basename "$apk")
-            cp "$apk" "dist/android/${base/app-/cipherVPN-}"
+            cp "$apk" "dist/android/${base/app-/DivineVpn-}"
           done
 
       - uses: actions/upload-artifact@v4

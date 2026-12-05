@@ -11,8 +11,8 @@ if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
   SB_ARCH="arm64"
 fi
 
-echo "Publishing cipherVPN for $RID..."
-dotnet publish "$ROOT/desktop/CipherVPN.Desktop/CipherVPN.Desktop.csproj" \
+echo "Publishing DivineVpn for $RID..."
+dotnet publish "$ROOT/desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj" \
   -c Release -r "$RID" --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -o "$OUT"
@@ -22,5 +22,5 @@ if [[ -f "$ROOT/core-bin/$RID/sing-box" ]]; then
   cp "$ROOT/core-bin/$RID/sing-box" "$OUT/core/sing-box"
   chmod +x "$OUT/core/sing-box"
 fi
-chmod +x "$OUT/cipherVPN"
-echo "Linux cipherVPN build ready at $OUT"
+chmod +x "$OUT/DivineVpn"
+echo "Linux DivineVpn build ready at $OUT"

@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.ciphervpn.app"
+    namespace = "com.divinevpn.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.ciphervpn.app"
+        applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1

@@ -1,0 +1,355 @@
+package com.divinevpn.app.engine
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.divinevpn.app.BuildConfig
+import com.divinevpn.app.config.SingBoxConfigGenerator
+import com.divinevpn.app.data.AppRepository
+import com.divinevpn.app.data.AppUpdateInfo
+import com.divinevpn.app.data.InstalledAppInfo
+import com.divinevpn.app.data.UpdateChecker
+import com.divinevpn.app.model.*
+import com.divinevpn.app.parser.BypassInputNormalizer
+import com.divinevpn.app.parser.ShareLinkParser
+import com.divinevpn.app.vpn.DivineVpnService
+import com.divinevpn.app.vpn.VpnRuntimeState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class EngineUiState(
+    val isInitialized: Boolean = false,
+    val splashStatus: String = "Starting DivineVpn…",
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val availableUpdate: AppUpdateInfo? = null,
+    val settings: AppSettings = AppSettings(),
+    val profiles: List<ServerProfile> = emptyList(),
+    val subscriptions: List<SubscriptionGroup> = emptyList(),
+    val installedApps: List<InstalledAppInfo> = emptyList(),
+    val isBusy: Boolean = false,
+    val bannerMessage: String? = null,
+    val domainInputError: String? = null,
+    val configPreviewJson: String = ""
+) {
+    val selectedProfile: ServerProfile?
+        get() = profiles.firstOrNull { it.id == settings.selectedProfileId } ?: profiles.firstOrNull()
+}
+
+class VpnEngineController(private val appContext: Context) {
+
+    private val repo = AppRepository(appContext)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _uiState = MutableStateFlow(EngineUiState())
+    val uiState: StateFlow<EngineUiState> = _uiState.asStateFlow()
+
+    fun initializeAsync() {
+        if (_uiState.value.isInitialized) return
+        scope.launch {
+            _uiState.value = _uiState.value.copy(splashStatus = "Opening SQLite database…")
+            withContext(Dispatchers.IO) { repo.ensureMigrated() }
+
+            _uiState.value = _uiState.value.copy(splashStatus = "Loading servers, bypass rules & settings…")
+            val (s, p, sub) = withContext(Dispatchers.IO) {
+                Triple(repo.loadSettings(), repo.loadProfiles(), repo.loadSubscriptions())
+            }
+            val sel = p.firstOrNull { it.id == s.selectedProfileId } ?: p.firstOrNull()
+            val preview = sel?.let { SingBoxConfigGenerator.generate(it, s) } ?: ""
+
+            _uiState.value = _uiState.value.copy(
+                settings = s,
+                profiles = p,
+                subscriptions = sub,
+                configPreviewJson = preview,
+                splashStatus = "Checking GitHub releases for updates…"
+            )
+
+            val update = UpdateChecker.checkForUpdate()
+            val available = if (update?.isUpdateAvailable == true) update else null
+
+            delay(250)
+            _uiState.value = _uiState.value.copy(
+                isInitialized = true,
+                availableUpdate = available,
+                splashStatus = "Ready",
+                bannerMessage = available?.let { "Update v${it.latestVersion} available on GitHub Releases." }
+            )
+        }
+    }
+
+    fun checkForUpdatesManual() {
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Checking GitHub releases…")
+            val update = UpdateChecker.checkForUpdate()
+            val available = if (update?.isUpdateAvailable == true) update else null
+            _uiState.value = _uiState.value.copy(
+                isBusy = false,
+                availableUpdate = available,
+                bannerMessage = when {
+                    available != null -> "New version v${available.latestVersion} available (current v${available.currentVersion})."
+                    update != null -> "You are up to date (v${update.currentVersion})."
+                    else -> "Could not reach GitHub releases. Check connection and try again."
+                }
+            )
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.value = _uiState.value.copy(availableUpdate = null)
+    }
+
+    fun clearBanner() {
+        _uiState.value = _uiState.value.copy(bannerMessage = null)
+        VpnRuntimeState.setError(null)
+    }
+
+    fun selectServer(profileId: String) {
+        mutateState(newSettings = _uiState.value.settings.copy(selectedProfileId = profileId))
+        reloadIfActive()
+    }
+
+    fun deleteServer(profileId: String) {
+        val cur = _uiState.value
+        val rem = cur.profiles.filterNot { it.id == profileId }
+        val sel = if (cur.settings.selectedProfileId == profileId) rem.firstOrNull()?.id else cur.settings.selectedProfileId
+        mutateState(newSettings = cur.settings.copy(selectedProfileId = sel), newProfiles = rem)
+    }
+
+    fun importConfigs(rawText: String): Int {
+        val parsed = ShareLinkParser.parseMany(rawText)
+        if (parsed.isEmpty()) {
+            _uiState.value = _uiState.value.copy(bannerMessage = "No valid VPN configs found in input.")
+            return 0
+        }
+        val cur = _uiState.value
+        val merged = parsed + cur.profiles
+        val nextSel = cur.settings.selectedProfileId ?: parsed.first().id
+        mutateState(
+            newSettings = cur.settings.copy(selectedProfileId = nextSel),
+            newProfiles = merged,
+            banner = "Imported ${parsed.size} server configuration(s)."
+        )
+        return parsed.size
+    }
+
+    fun pasteAndSelectFirst(rawText: String): Boolean {
+        val parsed = ShareLinkParser.parseMany(rawText)
+        if (parsed.isEmpty()) {
+            _uiState.value = _uiState.value.copy(bannerMessage = "No valid VPN configs found in clipboard.")
+            return false
+        }
+        val cur = _uiState.value
+        val merged = parsed + cur.profiles
+        mutateState(
+            newSettings = cur.settings.copy(selectedProfileId = parsed.first().id),
+            newProfiles = merged,
+            banner = "Selected '${parsed.first().name}' — connecting…"
+        )
+        return true
+    }
+
+    fun pingAndSelectFastest(onReadyToConnect: () -> Unit) {
+        val cur = _uiState.value
+        if (cur.profiles.isEmpty()) {
+            _uiState.value = cur.copy(bannerMessage = "Import a config or subscription first.")
+            return
+        }
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Finding fastest server…")
+            val map = repo.pingAll(cur.profiles)
+            val updated = _uiState.value.profiles.map { it.copy(latencyMs = map[it.id]) }
+            val fastest = updated.minByOrNull { val ms = it.latencyMs ?: -1; if (ms > 0) ms else Int.MAX_VALUE }
+            if (fastest != null) {
+                mutateState(
+                    newSettings = _uiState.value.settings.copy(selectedProfileId = fastest.id),
+                    newProfiles = updated,
+                    banner = "Fastest node: ${fastest.name}"
+                )
+            }
+            _uiState.value = _uiState.value.copy(isBusy = false)
+            onReadyToConnect()
+        }
+    }
+
+    fun pingAllServers() {
+        val cur = _uiState.value
+        if (cur.profiles.isEmpty()) return
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Testing server latencies…")
+            val map = repo.pingAll(cur.profiles)
+            val updated = _uiState.value.profiles.map { it.copy(latencyMs = map[it.id]) }
+            mutateState(newProfiles = updated, banner = "Latency check completed.")
+            _uiState.value = _uiState.value.copy(isBusy = false)
+        }
+    }
+
+    fun sortServersByPing() {
+        val sorted = _uiState.value.profiles.sortedBy {
+            val ms = it.latencyMs ?: -1
+            if (ms > 0) ms else Int.MAX_VALUE
+        }
+        mutateState(newProfiles = sorted, banner = "Sorted servers by lowest latency.")
+    }
+
+    fun testRealDelay() {
+        val cur = _uiState.value
+        val sel = cur.selectedProfile ?: return
+        scope.launch {
+            if (VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
+                val ms = repo.testClashDelay(cur.settings.clashApiPort)
+                VpnRuntimeState.setDelay(if (ms > 0) ms else -1)
+            } else {
+                val ms = repo.tcpPing(sel.server, sel.port)
+                VpnRuntimeState.setDelay(ms)
+            }
+        }
+    }
+
+    fun addOrUpdateSubscription(url: String, customName: String?, existingId: String?) {
+        if (url.isBlank()) return
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Fetching subscription…")
+            try {
+                val res = repo.fetchSubscription(url, customName, existingId)
+                val cur = _uiState.value
+                val newSubs = listOf(res.group) + cur.subscriptions.filterNot { it.id == res.group.id }
+                val newProfiles = cur.profiles.filterNot { it.subscriptionId == res.group.id } + res.profiles
+                val sel = cur.settings.selectedProfileId ?: res.profiles.firstOrNull()?.id
+                mutateState(
+                    newSettings = cur.settings.copy(selectedProfileId = sel),
+                    newProfiles = newProfiles,
+                    newSubs = newSubs,
+                    banner = "Updated '${res.group.name}' (${res.profiles.size} servers)."
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(bannerMessage = "Subscription failed: ${e.message}")
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false)
+            }
+        }
+    }
+
+    fun deleteSubscription(subId: String) {
+        val cur = _uiState.value
+        val remProfiles = cur.profiles.filterNot { it.subscriptionId == subId }
+        val sel = if (remProfiles.any { it.id == cur.settings.selectedProfileId }) cur.settings.selectedProfileId else remProfiles.firstOrNull()?.id
+        mutateState(
+            newSettings = cur.settings.copy(selectedProfileId = sel),
+            newProfiles = remProfiles,
+            newSubs = cur.subscriptions.filterNot { it.id == subId }
+        )
+    }
+
+    fun addDomainBypass(rawDomain: String, includeSubdomains: Boolean, note: String? = null): Boolean {
+        val norm = BypassInputNormalizer.normalizeDomain(rawDomain, includeSubdomains)
+        if (!norm.valid) {
+            _uiState.value = _uiState.value.copy(domainInputError = norm.error)
+            return false
+        }
+        val cur = _uiState.value
+        if (cur.settings.bypassDomains.any { it.pattern.equals(norm.pattern, true) }) {
+            _uiState.value = _uiState.value.copy(domainInputError = "'${norm.pattern}' is already in the bypass list.")
+            return false
+        }
+        val next = listOf(
+            BypassDomainRule(
+                pattern = norm.pattern,
+                includeSubdomains = norm.includeSubdomains,
+                enabled = true,
+                note = note?.takeIf { it.isNotBlank() }?.trim()
+            )
+        ) + cur.settings.bypassDomains
+        _uiState.value = _uiState.value.copy(domainInputError = null)
+        mutateState(
+            newSettings = cur.settings.copy(bypassDomains = next),
+            banner = "Added bypass for ${norm.pattern}${if (norm.includeSubdomains) " (+ subdomains)" else ""}."
+        )
+        reloadIfActive()
+        return true
+    }
+
+    fun clearDomainInputError() {
+        if (_uiState.value.domainInputError != null) {
+            _uiState.value = _uiState.value.copy(domainInputError = null)
+        }
+    }
+
+    fun toggleDomainBypass(ruleId: String, enabled: Boolean) {
+        val cur = _uiState.value
+        val next = cur.settings.bypassDomains.map { if (it.id == ruleId) it.copy(enabled = enabled) else it }
+        mutateState(newSettings = cur.settings.copy(bypassDomains = next))
+        reloadIfActive()
+    }
+
+    fun removeDomainBypass(ruleId: String) {
+        val cur = _uiState.value
+        val next = cur.settings.bypassDomains.filterNot { it.id == ruleId }
+        mutateState(newSettings = cur.settings.copy(bypassDomains = next))
+        reloadIfActive()
+    }
+
+    fun loadInstalledAppsIfEmpty() {
+        if (_uiState.value.installedApps.isNotEmpty()) return
+        scope.launch {
+            val apps = repo.loadInstalledApps()
+            _uiState.value = _uiState.value.copy(installedApps = apps)
+        }
+    }
+
+    fun toggleAppBypass(packageName: String) {
+        val cur = _uiState.value
+        val next = if (cur.settings.bypassedPackages.contains(packageName)) {
+            cur.settings.bypassedPackages - packageName
+        } else {
+            cur.settings.bypassedPackages + packageName
+        }
+        mutateState(newSettings = cur.settings.copy(bypassedPackages = next))
+        reloadIfActive()
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_uiState.value.settings)
+        mutateState(newSettings = next, banner = "Settings saved.")
+        reloadIfActive()
+    }
+
+    private fun reloadIfActive() {
+        if (VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
+            val intent = Intent(appContext, DivineVpnService::class.java).apply {
+                action = DivineVpnService.ACTION_RELOAD
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+        }
+    }
+
+    private fun mutateState(
+        newSettings: AppSettings = _uiState.value.settings,
+        newProfiles: List<ServerProfile> = _uiState.value.profiles,
+        newSubs: List<SubscriptionGroup> = _uiState.value.subscriptions,
+        banner: String? = null
+    ) {
+        repo.saveSettings(newSettings)
+        repo.saveProfiles(newProfiles)
+        repo.saveSubscriptions(newSubs)
+        val sel = newProfiles.firstOrNull { it.id == newSettings.selectedProfileId } ?: newProfiles.firstOrNull()
+        val preview = sel?.let { SingBoxConfigGenerator.generate(it, newSettings) } ?: ""
+        _uiState.value = _uiState.value.copy(
+            settings = newSettings,
+            profiles = newProfiles,
+            subscriptions = newSubs,
+            bannerMessage = banner,
+            configPreviewJson = preview
+        )
+    }
+}
