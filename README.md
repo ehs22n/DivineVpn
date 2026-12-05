@@ -15,7 +15,7 @@ DivineVpn is a high-resilience cross-platform VPN & proxy client built on **`sin
 
 ## Startup, SQLite & Auto-Update Flow
 1. **Splash Screen:** Launches immediately on startup while initializing SQLite (`DivineVpn.db`), loading servers, subscriptions, bypass rules, and settings off the UI thread.
-2. **GitHub Update Check:** Queries `https://api.github.com/repos/ehs22n/CipherVpn/releases/latest` on startup (with a short non-blocking timeout) and from Settings; if a newer version tag exists, presents an in-app update prompt linking directly to the matching platform release asset.
+2. **GitHub Update Check:** Queries `https://api.github.com/repos/ehs22n/DivineVpn/releases/latest` on startup (with a short non-blocking timeout) and from Settings; if a newer version tag exists, presents an in-app update prompt linking directly to the matching platform release asset.
 
 ## CI/CD Workflows
 - [CI Workflow](.github/workflows/ci.yml): Runs .NET tests, `sing-box check` schema validation, and Android compilation on every push/PR to `main`.

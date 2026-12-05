@@ -104,7 +104,7 @@ public sealed class VpnEngineController : IVpnEngineController
 
     public void OpenUpdatePage()
     {
-        var url = _availableUpdate?.AssetDownloadUrl ?? _availableUpdate?.ReleaseUrl ?? "https://github.com/ehs22n/CipherVpn/releases/latest";
+        var url = _availableUpdate?.AssetDownloadUrl ?? _availableUpdate?.ReleaseUrl ?? "https://github.com/ehs22n/DivineVpn/releases/latest";
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });

@@ -180,8 +180,8 @@ public sealed class ClashApiClient
 
 public sealed class UpdateCheckService
 {
-    private const string LatestReleaseApi = "https://api.github.com/repos/ehs22n/CipherVpn/releases/latest";
-    private const string ReleasesWebPage = "https://github.com/ehs22n/CipherVpn/releases/latest";
+    private const string LatestReleaseApi = "https://api.github.com/repos/ehs22n/DivineVpn/releases/latest";
+    private const string ReleasesWebPage = "https://github.com/ehs22n/DivineVpn/releases/latest";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
 

@@ -19,8 +19,8 @@ data class AppUpdateInfo(
 )
 
 object UpdateChecker {
-    private const val LATEST_API = "https://api.github.com/repos/ehs22n/CipherVpn/releases/latest"
-    private const val RELEASES_PAGE = "https://github.com/ehs22n/CipherVpn/releases/latest"
+    private const val LATEST_API = "https://api.github.com/repos/ehs22n/DivineVpn/releases/latest"
+    private const val RELEASES_PAGE = "https://github.com/ehs22n/DivineVpn/releases/latest"
 
     suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
         val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
