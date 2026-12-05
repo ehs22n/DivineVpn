@@ -12,8 +12,8 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.0.0"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10002
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.0.2"
     }
 
     splits {
