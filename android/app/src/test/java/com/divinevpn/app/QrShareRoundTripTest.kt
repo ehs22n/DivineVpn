@@ -1,0 +1,143 @@
+package com.divinevpn.app
+
+import com.divinevpn.app.model.AppSettings
+import com.divinevpn.app.model.BypassDomainRule
+import com.divinevpn.app.model.ProxyProtocol
+import com.divinevpn.app.model.ServerProfile
+import com.divinevpn.app.parser.QrCodeCodec
+import com.divinevpn.app.parser.ShareLinkParser
+import com.divinevpn.app.parser.ShareLinkSerializer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class QrShareRoundTripTest {
+
+    @Test
+    fun qrEncodeDecodeRgbAndPaddedYuvRoundTrip() {
+        val sampleUri = "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443?type=tcp&security=reality&sni=google.com&pbk=TESTPUBKEY123&sid=ab12#Phone1-Node"
+        val size = 256
+        val matrix = QrCodeCodec.encodeMatrix(sampleUri, size)
+
+        val rgbPixels = IntArray(size * size)
+        val stride = size + 32 // Simulate Android CameraX hardware row padding
+        val yData = ByteArray(stride * size)
+
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val black = matrix[x, y]
+                rgbPixels[y * size + x] = if (black) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+                yData[y * stride + x] = if (black) 16 else 235.toByte()
+            }
+        }
+
+        val decodedRgb = QrCodeCodec.decodeFromRgbPixels(rgbPixels, size, size)
+        assertEquals(sampleUri, decodedRgb)
+
+        val decodedYuv = QrCodeCodec.decodeFromYuv(yData, stride, size, size)
+        assertEquals(sampleUri, decodedYuv)
+
+        val parsed = ShareLinkParser.parseMany(decodedYuv!!)
+        assertEquals(1, parsed.size)
+        assertEquals("Phone1-Node", parsed[0].name)
+        assertEquals(ProxyProtocol.VLESS, parsed[0].protocol)
+        assertEquals("reality", parsed[0].security)
+        assertEquals("TESTPUBKEY123", parsed[0].realityPublicKey)
+    }
+
+    @Test
+    fun serializerProducesScannableShareLinksWhenRawShareLinkBlank() {
+        val profiles = listOf(
+            ServerProfile(
+                name = "VLESS-NoRaw",
+                protocol = ProxyProtocol.VLESS,
+                server = "edge.example.com",
+                port = 443,
+                uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                security = "reality",
+                sni = "cdn.example.com",
+                realityPublicKey = "PUBKEY999",
+                realityShortId = "aa"
+            ),
+            ServerProfile(
+                name = "VMess-NoRaw",
+                protocol = ProxyProtocol.VMESS,
+                server = "vm.example.com",
+                port = 8443,
+                uuid = "11111111-2222-3333-4444-555555555555",
+                network = "ws",
+                path = "/ws",
+                security = "tls",
+                sni = "vm.example.com"
+            ),
+            ServerProfile(
+                name = "Trojan-NoRaw",
+                protocol = ProxyProtocol.TROJAN,
+                server = "tr.example.com",
+                port = 443,
+                password = "secret-password",
+                sni = "tr.example.com"
+            ),
+            ServerProfile(
+                name = "SS-NoRaw",
+                protocol = ProxyProtocol.SHADOWSOCKS,
+                server = "ss.example.com",
+                port = 8388,
+                method = "aes-256-gcm",
+                password = "sspass"
+            ),
+            ServerProfile(
+                name = "HY2-NoRaw",
+                protocol = ProxyProtocol.HYSTERIA2,
+                server = "hy2.example.com",
+                port = 443,
+                password = "hypass",
+                sni = "hy2.example.com"
+            ),
+            ServerProfile(
+                name = "WG-NoRaw",
+                protocol = ProxyProtocol.WIREGUARD,
+                server = "wg.example.com",
+                port = 51820,
+                wgPrivateKey = "PRIV==",
+                wgPublicKey = "PUB==",
+                wgAddress = "10.0.0.2/32"
+            )
+        )
+
+        for (orig in profiles) {
+            val serialized = ShareLinkSerializer.toShareLink(orig)
+            assertTrue("Expected URI for ${orig.name}", serialized.contains("://"))
+
+            val matrix = QrCodeCodec.encodeMatrix(serialized, 240)
+            val pixels = IntArray(240 * 240) { i ->
+                if (matrix[i % 240, i / 240]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            }
+            val qrDecoded = QrCodeCodec.decodeFromRgbPixels(pixels, 240, 240)
+            assertEquals(serialized, qrDecoded)
+
+            val reparsed = ShareLinkParser.parseMany(qrDecoded!!)
+            assertEquals(1, reparsed.size)
+            assertEquals(orig.protocol, reparsed[0].protocol)
+            assertEquals(orig.server, reparsed[0].server)
+            assertEquals(orig.port, reparsed[0].port)
+            assertNotNull(reparsed[0].rawShareLink)
+        }
+    }
+
+    @Test
+    fun appSettingsHotspotSharePersistsInJson() {
+        val original = AppSettings(
+            mixedPort = 10888,
+            shareVpnOnHotspot = true,
+            bypassDomains = listOf(BypassDomainRule(pattern = "example.ir", includeSubdomains = true)),
+            bypassedPackages = setOf("com.example.bank")
+        )
+        val roundTripped = AppSettings.fromJson(original.toJson())
+        assertTrue(roundTripped.shareVpnOnHotspot)
+        assertEquals(10888, roundTripped.mixedPort)
+        assertEquals(1, roundTripped.bypassDomains.size)
+        assertTrue(roundTripped.bypassedPackages.contains("com.example.bank"))
+    }
+}

@@ -1,12 +1,17 @@
-# DivineVpn v1.0.2
+# DivineVpn v1.1.0
 
-## Highlights
-- **Hotspot & LAN VPN Share (Android):** Share your active VPN tunnel with other devices connected to your mobile hotspot or local Wi-Fi/USB tether over HTTP and SOCKS5 (`0.0.0.0:<port>`). Settings are persisted in SQLite (`DivineVpn.db`) and loaded automatically during startup on the splash screen.
-- **Prune Unreachable Servers (Android & Desktop):** Added a **Remove Failed** action in the **Servers** tab to automatically clean up server configs that fail TCP ping (`latency <= 0`), while preserving or re-selecting a working node.
-- **1-Click Self-Updater & Post-Connect Update Check:** Both Desktop and Android now automatically retry the GitHub Release update check once the VPN tunnel connects if the initial splash check was blocked. Windows adds 1-click download, extraction, tunnel shutdown, replacement, and restart.
-- **CI/CD Branch + Version Dispatch:** GitHub Actions supports both manual `workflow_dispatch` (select branch + enter `version_tag`) and automatic `v*` tag releases across Windows, Linux, and Android.
+## What's New
+- **Phone-to-Phone QR Code Sharing & Built-in QR Scanner (Android):**
+  - Every server config on Phone 1 generates a clean, scannable QR code (including configs imported from Clash YAML, WireGuard `.conf`, or raw JSON via full `ShareLinkSerializer` URI reconstruction), with Copy Link and Android Share sheet actions.
+  - Added a built-in **Scan QR** CameraX + ZXing scanner dialog accessible from both **Overview** and **Servers**, featuring live reticle framing, flashlight toggle, and **Pick Image** from gallery/screenshots so a second phone can scan and import a config or subscription immediately.
+- **Hotspot & LAN VPN Share (SQLite-Persisted, Android):**
+  - Share the active VPN tunnel over HTTP & SOCKS5 with devices connected to your phone's hotspot; settings persist in SQLite (`DivineVpn.db`) and load at startup during the splash screen.
+- **Prune Unreachable Servers (Android & Desktop):**
+  - Added **Remove Failed** in the **Servers** tab to automatically clean up unreachable configs that fail ping.
+- **1-Click Self-Updater & Post-Connect Release Check:**
+  - Automatically retries GitHub Release update checks once the VPN tunnel connects, with 1-click update installation and restart on Windows.
 
 ## Assets Included
-- **Windows (x64):** `DivineVpn-win-x64.zip` (portable self-contained binary + `sing-box.exe`)
-- **Linux (x64):** `DivineVpn-linux-x64.tar.gz` (self-contained binary + `sing-box` + `.desktop` entry)
+- **Windows (x64):** `DivineVpn-win-x64.zip`
+- **Linux (x64):** `DivineVpn-linux-x64.tar.gz`
 - **Android APKs:** `DivineVpn-arm64-v8a-debug.apk`, `DivineVpn-armeabi-v7a-debug.apk`, `DivineVpn-x86_64-debug.apk`

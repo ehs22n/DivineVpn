@@ -1,11 +1,12 @@
 package com.divinevpn.app.parser
 
-import android.util.Base64
 import com.divinevpn.app.model.ProxyProtocol
 import com.divinevpn.app.model.ServerProfile
 import org.json.JSONObject
 import org.yaml.snakeyaml.Yaml
 import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 object ShareLinkParser {
 
@@ -539,7 +540,7 @@ object ShareLinkParser {
         var clean = text.replace("\\s+".toRegex(), "").replace('-', '+').replace('_', '/')
         val mod = clean.length % 4
         if (mod != 0) clean += "=".repeat(4 - mod)
-        String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
+        String(Base64.getDecoder().decode(clean), StandardCharsets.UTF_8)
     } catch (_: Exception) {
         null
     }

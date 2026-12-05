@@ -170,6 +170,37 @@ class VpnEngineController(private val appContext: Context) {
         return parsed.size
     }
 
+    fun importScannedQr(rawText: String, autoSelect: Boolean = true): Int {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return 0
+
+        if ((trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) && !trimmed.contains("@")) {
+            val afterScheme = trimmed.substringAfter("://")
+            val slashIdx = afterScheme.indexOf('/')
+            val hasSubPath = slashIdx > 0 && afterScheme.substring(slashIdx + 1).isNotBlank()
+            if (hasSubPath || trimmed.contains("?")) {
+                addOrUpdateSubscription(trimmed, "QR Subscription", null)
+                return 1
+            }
+        }
+
+        val parsed = ShareLinkParser.parseMany(trimmed)
+        if (parsed.isEmpty()) {
+            _uiState.value = _uiState.value.copy(bannerMessage = "QR code does not contain a valid VPN config.")
+            return 0
+        }
+        val cur = _uiState.value
+        val merged = parsed + cur.profiles
+        val nextSel = if (autoSelect) parsed.first().id else (cur.settings.selectedProfileId ?: parsed.first().id)
+        mutateState(
+            newSettings = cur.settings.copy(selectedProfileId = nextSel),
+            newProfiles = merged,
+            banner = "Scanned '${parsed.first().name}' (${parsed.size} config(s)). Ready to connect."
+        )
+        reloadIfActive()
+        return parsed.size
+    }
+
     fun pasteAndSelectFirst(rawText: String): Boolean {
         val parsed = ShareLinkParser.parseMany(rawText)
         if (parsed.isEmpty()) {

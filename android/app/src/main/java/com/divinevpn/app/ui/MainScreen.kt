@@ -3,6 +3,7 @@ package com.divinevpn.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.animateColorAsState
@@ -53,9 +54,9 @@ import androidx.compose.ui.window.Dialog
 import com.divinevpn.app.data.InstalledAppInfo
 import com.divinevpn.app.engine.VpnEngineController
 import com.divinevpn.app.model.*
+import com.divinevpn.app.parser.QrCodeCodec
+import com.divinevpn.app.parser.ShareLinkSerializer
 import com.divinevpn.app.vpn.VpnRuntimeState
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 
 private val BgCanvas = Color(0xFFF6F8FA)
 private val PanelSurface = Color(0xFFFFFFFF)
@@ -121,6 +122,7 @@ fun MainScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var qrProfile by remember { mutableStateOf<ServerProfile?>(null) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var showServerPickerSheet by remember { mutableStateOf(false) }
     var batteryOk by remember { mutableStateOf(isBatteryUnrestricted()) }
 
@@ -338,6 +340,7 @@ fun MainScreen(
                     onToggleVpn = onToggleVpn,
                     onOpenServerPicker = { showServerPickerSheet = true },
                     onPasteAndConnect = ::pasteAndConnect,
+                    onScanQr = { showQrScanner = true },
                     onConnectFastest = { controller.pingAndSelectFastest(onEnsureConnect) },
                     onTestDelay = { controller.testRealDelay() },
                     onFixBattery = {
@@ -360,6 +363,7 @@ fun MainScreen(
                     onDelete = { controller.deleteServer(it) },
                     onShowQr = { qrProfile = it },
                     onPasteClipboard = ::pasteClipboardOnly,
+                    onScanQr = { showQrScanner = true },
                     onImportText = { controller.importConfigs(it) },
                     onPingAll = { controller.pingAllServers() },
                     onSortByPing = { controller.sortServersByPing() },
@@ -473,6 +477,16 @@ fun MainScreen(
     qrProfile?.let { profile ->
         QrCodeDialog(profile = profile, onDismiss = { qrProfile = null })
     }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scanned ->
+                showQrScanner = false
+                controller.importScannedQr(scanned, autoSelect = true)
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
 }
 
 @Composable
@@ -492,6 +506,7 @@ private fun OverviewTab(
     onToggleVpn: () -> Unit,
     onOpenServerPicker: () -> Unit,
     onPasteAndConnect: () -> Unit,
+    onScanQr: () -> Unit,
     onConnectFastest: () -> Unit,
     onTestDelay: () -> Unit,
     onFixBattery: () -> Unit,
@@ -683,43 +698,54 @@ private fun OverviewTab(
                 // 1-Tap Action Strip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
                         onClick = onPasteAndConnect,
                         colors = ButtonDefaults.buttonColors(containerColor = SignalBlue, contentColor = Color.White),
                         shape = RoundedCornerShape(9.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.ContentPasteGo, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Paste & Go", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Default.ContentPasteGo, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onScanQr,
+                        border = BorderStroke(1.dp, SignalBlue),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, null, tint = SignalBlue, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Scan QR", color = SignalBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onConnectFastest,
                         border = BorderStroke(1.dp, BorderHairline),
                         shape = RoundedCornerShape(9.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp)
                     ) {
-                        Icon(Icons.Default.Bolt, null, tint = SignalEmerald, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Fastest", color = InkPrimary, fontSize = 12.sp)
+                        Icon(Icons.Default.Bolt, null, tint = SignalEmerald, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Fast", color = InkPrimary, fontSize = 11.5.sp, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onTestDelay,
                         border = BorderStroke(1.dp, BorderHairline),
                         shape = RoundedCornerShape(9.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp)
                     ) {
-                        Icon(Icons.Default.Speed, null, tint = SignalAmber, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.Speed, null, tint = SignalAmber, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text(
                             realDelay?.let { if (it > 0) "${it}ms" else "Fail" } ?: "Ping",
                             color = InkPrimary,
-                            fontSize = 12.sp,
-                            style = MonoStyle
+                            fontSize = 11.5.sp,
+                            style = MonoStyle,
+                            maxLines = 1
                         )
                     }
                 }
@@ -922,6 +948,7 @@ private fun ServersTab(
     onDelete: (String) -> Unit,
     onShowQr: (ServerProfile) -> Unit,
     onPasteClipboard: () -> Unit,
+    onScanQr: () -> Unit,
     onImportText: (String) -> Unit,
     onPingAll: () -> Unit,
     onSortByPing: () -> Unit,
@@ -940,24 +967,33 @@ private fun ServersTab(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Paste", fontSize = 12.sp)
+                Text("Paste", fontSize = 12.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onScanQr,
+                border = BorderStroke(1.dp, SignalBlue),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.QrCodeScanner, null, tint = SignalBlue, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Scan QR", color = SignalBlue, fontSize = 12.sp, maxLines = 1)
             }
             OutlinedButton(onClick = { manualOpen = !manualOpen }, border = BorderStroke(1.dp, BorderHairline), shape = RoundedCornerShape(8.dp)) {
-                Text(if (manualOpen) "Close" else "Manual", color = InkPrimary, fontSize = 12.sp)
-            }
-            OutlinedButton(onClick = onPingAll, border = BorderStroke(1.dp, BorderHairline), shape = RoundedCornerShape(8.dp)) {
-                Text("Ping All", color = InkPrimary, fontSize = 12.sp)
+                Text(if (manualOpen) "Close" else "Manual", color = InkPrimary, fontSize = 12.sp, maxLines = 1)
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onPingAll, border = BorderStroke(1.dp, BorderHairline), shape = RoundedCornerShape(8.dp)) {
+                Text("Ping All", color = InkPrimary, fontSize = 12.sp, maxLines = 1)
+            }
             OutlinedButton(
                 onClick = onSortByPing,
                 border = BorderStroke(1.dp, BorderHairline),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f)
+                shape = RoundedCornerShape(8.dp)
             ) {
-                Text("Sort by Ping", color = InkPrimary, fontSize = 12.sp)
+                Text("Sort", color = InkPrimary, fontSize = 12.sp, maxLines = 1)
             }
             OutlinedButton(
                 onClick = onRemoveFailed,
@@ -1562,32 +1598,57 @@ private fun LogsAndSettingsTab(
 @Composable
 private fun QrCodeDialog(profile: ServerProfile, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val bmp = remember(profile.rawShareLink) {
-        val text = profile.rawShareLink.ifBlank { profile.endpointDisplay }
-        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 512, 512)
-        val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.RGB_565)
-        for (x in 0 until 512) {
-            for (y in 0 until 512) {
-                bitmap.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+    val shareText = remember(profile) { ShareLinkSerializer.toShareLink(profile) }
+    val bmp = remember(shareText) {
+        runCatching {
+            val matrix = QrCodeCodec.encodeMatrix(shareText, 512)
+            val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.RGB_565)
+            for (x in 0 until 512) {
+                for (y in 0 until 512) {
+                    bitmap.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+                }
             }
-        }
-        bitmap.asImageBitmap()
+            bitmap.asImageBitmap()
+        }.getOrNull()
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(color = PanelSurface, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, BorderHairline)) {
             Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(profile.name, color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(profile.name, color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Text("${profile.protocolBadge} · ${profile.endpointDisplay}", color = InkMuted, fontSize = 11.5.sp, style = MonoStyle)
                 Spacer(Modifier.height(12.dp))
-                Image(bitmap = bmp, contentDescription = "Server QR Code", modifier = Modifier.size(220.dp))
+                Surface(color = Color.White, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline)) {
+                    if (bmp != null) {
+                        Image(bitmap = bmp, contentDescription = "Server QR Code", modifier = Modifier.padding(10.dp).size(220.dp))
+                    } else {
+                        Box(modifier = Modifier.size(220.dp).padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text("Config is too large for a single QR code. Use Copy Link.", color = InkSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Scan with another DivineVpn phone to import immediately", color = InkMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("config", profile.rawShareLink))
+                        cm.setPrimaryClip(ClipData.newPlainText("DivineVpn Config", shareText))
                         onDismiss()
                     }) {
                         Text("Copy Link")
+                    }
+                    OutlinedButton(onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Config"))
+                        }
+                    }) {
+                        Text("Share", color = SignalBlue)
                     }
                     OutlinedButton(onClick = onDismiss) {
                         Text("Close", color = InkPrimary)

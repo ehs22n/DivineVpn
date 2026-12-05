@@ -12,8 +12,8 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10002
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.0.2"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10100
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.0"
     }
 
     splits {
@@ -69,4 +69,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     implementation("org.yaml:snakeyaml:2.3")
     implementation("com.google.zxing:core:3.5.3")
+
+    val cameraXVersion = "1.4.1"
+    implementation("androidx.camera:camera-core:$cameraXVersion")
+    implementation("androidx.camera:camera-camera2:$cameraXVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
+    implementation("androidx.camera:camera-view:$cameraXVersion")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
