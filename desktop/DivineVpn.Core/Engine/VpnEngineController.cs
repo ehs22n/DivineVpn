@@ -324,6 +324,34 @@ public sealed class VpnEngineController : IVpnEngineController
         StatusMessageChanged?.Invoke("Sorted servers by lowest latency.");
     }
 
+    public async Task<int> RemoveUnreachableServersAsync()
+    {
+        if (_state.Profiles.Count == 0) return 0;
+
+        if (!_state.Profiles.Any(p => p.LatencyMs is <= 0) &&
+            _state.Profiles.Any(p => p.LatencyMs == null))
+        {
+            await PingAllServersAsync();
+        }
+
+        int removed = _state.Profiles.RemoveAll(p => p.LatencyMs is <= 0);
+        if (removed > 0)
+        {
+            if (!_state.Profiles.Any(p => p.Id == _state.Settings.SelectedProfileId))
+            {
+                _state.Settings.SelectedProfileId = _state.Profiles.FirstOrDefault()?.Id;
+            }
+            SaveAndNotify();
+            RefreshPreviewConfig();
+            StatusMessageChanged?.Invoke($"Removed {removed} unreachable server(s).");
+        }
+        else
+        {
+            StatusMessageChanged?.Invoke($"All {_state.Profiles.Count} server(s) are reachable — none removed.");
+        }
+        return removed;
+    }
+
     public async Task<int> TestRealDelayAsync()
     {
         if (_connectionState == VpnConnectionState.Connected)

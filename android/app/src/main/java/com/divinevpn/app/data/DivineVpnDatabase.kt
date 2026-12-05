@@ -66,6 +66,14 @@ class DivineVpnDatabase(context: Context) : SQLiteOpenHelper(context, "DivineVpn
             }
         }
 
+        db.rawQuery("SELECT value FROM settings WHERE key = 'share_vpn_on_hotspot' LIMIT 1", null).use { c ->
+            if (c.moveToFirst()) {
+                val v = c.getString(0).trim()
+                val enabled = v == "1" || v.equals("true", ignoreCase = true)
+                base = base.copy(shareVpnOnHotspot = enabled)
+            }
+        }
+
         val domains = mutableListOf<BypassDomainRule>()
         db.rawQuery("SELECT json FROM bypass_domains ORDER BY sort_order ASC", null).use { c ->
             while (c.moveToNext()) {
@@ -95,6 +103,15 @@ class DivineVpnDatabase(context: Context) : SQLiteOpenHelper(context, "DivineVpn
                 ContentValues().apply {
                     put("key", "app_settings")
                     put("value", s.toJson().toString())
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+
+            db.insertWithOnConflict(
+                "settings", null,
+                ContentValues().apply {
+                    put("key", "share_vpn_on_hotspot")
+                    put("value", if (s.shareVpnOnHotspot) "1" else "0")
                 },
                 SQLiteDatabase.CONFLICT_REPLACE
             )

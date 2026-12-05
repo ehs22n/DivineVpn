@@ -101,6 +101,11 @@ public partial class MainWindow : Window
 
     private void OnSortPingClick(object? sender, RoutedEventArgs e) => Vm?.SortByPing();
 
+    private async void OnRemoveUnreachableClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm != null) await Vm.RemoveUnreachableServersAsync();
+    }
+
     private async void OnTestDelayClick(object? sender, RoutedEventArgs e)
     {
         if (Vm != null) await Vm.TestRealDelayAsync();

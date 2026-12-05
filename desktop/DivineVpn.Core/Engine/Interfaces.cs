@@ -67,6 +67,7 @@ public interface IVpnEngineController : IDisposable
     void DeleteServer(string profileId);
     Task<int> PingAllServersAsync();
     void SortServersByPing();
+    Task<int> RemoveUnreachableServersAsync();
     Task<int> TestRealDelayAsync();
 
     Task AddOrUpdateSubscriptionAsync(string url, string? customName = null, string? existingId = null);

@@ -230,7 +230,23 @@ public class ParserAndConfigTests
             foreach (var a in controller.Settings.BypassApps.Where(x => x.ProcessName == "qbittorrent.exe").ToList())
                 controller.RemoveAppBypass(a.Id);
 
-            await Task.CompletedTask;
+            // Verify unreachable server pruning on isolated SQLite storage
+            var pruneStorage = new StorageService(tempDir);
+            pruneStorage.Save(new AppStateData
+            {
+                Settings = new AppSettings { SelectedProfileId = "bad1" },
+                Profiles =
+                [
+                    new ServerProfile { Id = "bad1", Name = "Dead-1", Server = "127.0.0.1", Port = 1, LatencyMs = -1 },
+                    new ServerProfile { Id = "good1", Name = "Alive-1", Server = "1.1.1.1", Port = 443, LatencyMs = 45 },
+                    new ServerProfile { Id = "bad2", Name = "Dead-2", Server = "127.0.0.1", Port = 2, LatencyMs = 0 }
+                ]
+            });
+            using var pruneController = new VpnEngineController(pruneStorage, fakeProxy, fakeRunner, fakeNet, fakeProc);
+            int removed = await pruneController.RemoveUnreachableServersAsync();
+            Assert.Equal(2, removed);
+            Assert.Single(pruneController.Profiles);
+            Assert.Equal("good1", pruneController.SelectedProfile?.Id);
         }
         finally
         {

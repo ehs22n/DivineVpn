@@ -91,12 +91,12 @@ object SingBoxConfigGenerator {
             put("cache_capacity", 4096)
         })
 
-        // Inbounds (mixed SOCKS5/HTTP for hev-socks5-tunnel on Android)
+        // Inbounds (mixed SOCKS5/HTTP for hev-socks5-tunnel + optional Hotspot / LAN sharing)
         root.put("inbounds", JSONArray().apply {
             put(JSONObject().apply {
                 put("type", "mixed")
                 put("tag", "mixed-in")
-                put("listen", "127.0.0.1")
+                put("listen", if (settings.shareVpnOnHotspot) "0.0.0.0" else "127.0.0.1")
                 put("listen_port", settings.mixedPort.takeIf { it > 0 } ?: 10808)
             })
         })

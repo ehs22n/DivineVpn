@@ -340,13 +340,14 @@
 
         <!-- TAB 2: SERVERS -->
         <Grid RowDefinitions="Auto,Auto,*" IsVisible="{Binding IsServersTab}">
-          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,0,0,12">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" Margin="0,0,0,12">
             <TextBox Grid.Column="0" Text="{Binding SearchQuery}"
                      Watermark="Filter by server name, host, or protocol…" Margin="0,0,8,0"/>
             <Button Grid.Column="1" Content="Manual Input" Classes="secondary" Click="OnToggleManualImportClick" Margin="0,0,6,0"/>
             <Button Grid.Column="2" Content="Import File…" Classes="secondary" Click="OnImportFileClick" Margin="0,0,6,0"/>
             <Button Grid.Column="3" Content="Ping All" Classes="secondary" Click="OnPingAllClick" Margin="0,0,6,0"/>
-            <Button Grid.Column="4" Content="Sort by Ping" Classes="secondary" Click="OnSortPingClick"/>
+            <Button Grid.Column="4" Content="Sort by Ping" Classes="secondary" Click="OnSortPingClick" Margin="0,0,6,0"/>
+            <Button Grid.Column="5" Content="Remove Failed" Classes="secondary" Foreground="#DC2626" Click="OnRemoveUnreachableClick"/>
           </Grid>
 
           <Border Grid.Row="1" Classes="card" Padding="14" Margin="0,0,0,12" IsVisible="{Binding IsManualImportOpen}">

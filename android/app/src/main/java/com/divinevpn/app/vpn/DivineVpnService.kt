@@ -211,8 +211,13 @@ class DivineVpnService : VpnService() {
 
             startedAtMs = System.currentTimeMillis()
             VpnRuntimeState.setStatus(VpnStatus.CONNECTED, profile.name)
-            VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — resilient DNS + 5m socket keepalive active.")
-            updateNotification("Connected: ${profile.name}")
+            if (settings.shareVpnOnHotspot) {
+                VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — Hotspot / LAN VPN Share listening on 0.0.0.0:$port (HTTP + SOCKS5).")
+                updateNotification("Connected: ${profile.name} · Hotspot :$port")
+            } else {
+                VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — resilient DNS + 5m socket keepalive active.")
+                updateNotification("Connected: ${profile.name}")
+            }
 
             startWatchdogAndMonitoring(settings.clashApiPort, settings.autoReconnect, settings.autoFailover)
         } catch (e: Exception) {

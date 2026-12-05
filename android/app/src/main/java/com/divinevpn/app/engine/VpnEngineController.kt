@@ -36,7 +36,8 @@ data class EngineUiState(
     val isBusy: Boolean = false,
     val bannerMessage: String? = null,
     val domainInputError: String? = null,
-    val configPreviewJson: String = ""
+    val configPreviewJson: String = "",
+    val shareLanIps: List<String> = emptyList()
 ) {
     val selectedProfile: ServerProfile?
         get() = profiles.firstOrNull { it.id == settings.selectedProfileId } ?: profiles.firstOrNull()
@@ -82,10 +83,11 @@ class VpnEngineController(private val appContext: Context) {
             _uiState.value = _uiState.value.copy(splashStatus = "Opening SQLite database…")
             withContext(Dispatchers.IO) { repo.ensureMigrated() }
 
-            _uiState.value = _uiState.value.copy(splashStatus = "Loading servers, bypass rules & settings…")
+            _uiState.value = _uiState.value.copy(splashStatus = "Loading servers, hotspot share & settings from SQLite…")
             val (s, p, sub) = withContext(Dispatchers.IO) {
                 Triple(repo.loadSettings(), repo.loadProfiles(), repo.loadSubscriptions())
             }
+            val lanIps = withContext(Dispatchers.IO) { repo.detectShareIps() }
             val sel = p.firstOrNull { it.id == s.selectedProfileId } ?: p.firstOrNull()
             val preview = sel?.let { SingBoxConfigGenerator.generate(it, s) } ?: ""
 
@@ -94,6 +96,7 @@ class VpnEngineController(private val appContext: Context) {
                 profiles = p,
                 subscriptions = sub,
                 configPreviewJson = preview,
+                shareLanIps = lanIps,
                 splashStatus = "Checking GitHub releases for updates…"
             )
 
@@ -224,6 +227,55 @@ class VpnEngineController(private val appContext: Context) {
             if (ms > 0) ms else Int.MAX_VALUE
         }
         mutateState(newProfiles = sorted, banner = "Sorted servers by lowest latency.")
+    }
+
+    fun removeUnreachableServers() {
+        val cur = _uiState.value
+        if (cur.profiles.isEmpty()) return
+
+        val failedCount = cur.profiles.count { it.latencyMs != null && it.latencyMs <= 0 }
+        if (failedCount > 0) {
+            val kept = cur.profiles.filterNot { it.latencyMs != null && it.latencyMs <= 0 }
+            val sel = if (kept.any { it.id == cur.settings.selectedProfileId }) cur.settings.selectedProfileId else kept.firstOrNull()?.id
+            mutateState(
+                newSettings = cur.settings.copy(selectedProfileId = sel),
+                newProfiles = kept,
+                banner = "Removed $failedCount unreachable server(s)."
+            )
+            return
+        }
+
+        val hasUntested = cur.profiles.any { it.latencyMs == null }
+        if (!hasUntested) {
+            _uiState.value = cur.copy(bannerMessage = "All ${cur.profiles.size} server(s) responded to ping — none removed.")
+            return
+        }
+
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Testing server latencies before removing unreachable…")
+            val map = repo.pingAll(cur.profiles)
+            val updatedAll = _uiState.value.profiles.map { it.copy(latencyMs = map[it.id]) }
+            val kept = updatedAll.filter { (it.latencyMs ?: -1) > 0 }
+            val removed = updatedAll.size - kept.size
+            val sel = if (kept.any { it.id == _uiState.value.settings.selectedProfileId }) {
+                _uiState.value.settings.selectedProfileId
+            } else {
+                kept.firstOrNull()?.id
+            }
+            mutateState(
+                newSettings = _uiState.value.settings.copy(selectedProfileId = sel),
+                newProfiles = kept,
+                banner = if (removed > 0) "Removed $removed unreachable server(s)." else "All ${kept.size} server(s) responded to ping."
+            )
+            _uiState.value = _uiState.value.copy(isBusy = false)
+        }
+    }
+
+    fun refreshShareIps() {
+        scope.launch {
+            val ips = withContext(Dispatchers.IO) { repo.detectShareIps() }
+            _uiState.value = _uiState.value.copy(shareLanIps = ips)
+        }
     }
 
     fun testRealDelay() {

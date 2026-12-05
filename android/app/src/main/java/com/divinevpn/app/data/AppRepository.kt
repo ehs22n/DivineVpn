@@ -15,7 +15,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
@@ -116,6 +118,40 @@ class AppRepository(private val context: Context) {
         } catch (_: Exception) {
             -1
         }
+    }
+
+    fun detectShareIps(): List<String> {
+        val candidates = mutableListOf<Pair<Int, String>>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val n = iface.name.lowercase()
+                if (n.startsWith("tun") || n.startsWith("dummy") || n.startsWith("rmnet") || n.startsWith("ccmni")) {
+                    continue
+                }
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val priority = when {
+                            n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") -> 0
+                            ip.startsWith("192.168.43.") || ip.startsWith("192.168.49.") -> 1
+                            n.startsWith("rndis") || n.startsWith("usb") -> 2
+                            n.startsWith("wlan") || n.startsWith("eth") -> 3
+                            else -> 4
+                        }
+                        candidates.add(priority to ip)
+                    }
+                }
+            }
+        }
+        return candidates
+            .sortedBy { it.first }
+            .map { it.second }
+            .distinct()
     }
 
     suspend fun loadInstalledApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {

@@ -226,6 +226,7 @@ data class AppSettings(
     val selectedProfileId: String? = null,
     val autoReconnect: Boolean = true,
     val autoFailover: Boolean = true,
+    val shareVpnOnHotspot: Boolean = false,
     val bypassDomains: List<BypassDomainRule> = emptyList(),
     val bypassedPackages: Set<String> = emptySet()
 ) {
@@ -238,6 +239,7 @@ data class AppSettings(
         putOpt("selectedProfileId", selectedProfileId)
         put("autoReconnect", autoReconnect)
         put("autoFailover", autoFailover)
+        put("shareVpnOnHotspot", shareVpnOnHotspot)
         put("bypassDomains", JSONArray().apply { bypassDomains.forEach { put(it.toJson()) } })
         put("bypassedPackages", JSONArray(bypassedPackages.toList()))
     }
@@ -268,6 +270,7 @@ data class AppSettings(
                 selectedProfileId = j.optString("selectedProfileId").takeIf { it.isNotEmpty() },
                 autoReconnect = j.optBoolean("autoReconnect", true),
                 autoFailover = j.optBoolean("autoFailover", true),
+                shareVpnOnHotspot = j.optBoolean("shareVpnOnHotspot", false),
                 bypassDomains = domains,
                 bypassedPackages = pkgs
             )

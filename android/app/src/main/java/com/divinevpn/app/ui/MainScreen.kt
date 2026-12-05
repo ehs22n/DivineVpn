@@ -150,7 +150,7 @@ fun MainScreen(
                             "Servers" to Icons.Default.Dns,
                             "Bypass" to Icons.AutoMirrored.Filled.AltRoute,
                             "Subs" to Icons.Default.CloudDownload,
-                            "Logs" to Icons.Default.Terminal
+                            "Settings" to Icons.Default.Settings
                         )
                         tabs.forEachIndexed { idx, (label, icon) ->
                             NavigationBarItem(
@@ -158,7 +158,10 @@ fun MainScreen(
                                 onClick = {
                                     selectedTab = idx
                                     if (idx == 2) controller.loadInstalledAppsIfEmpty()
-                                    if (idx == 4) batteryOk = isBatteryUnrestricted()
+                                    if (idx == 4) {
+                                        batteryOk = isBatteryUnrestricted()
+                                        controller.refreshShareIps()
+                                    }
                                 },
                                 icon = { Icon(icon, contentDescription = label) },
                                 label = {
@@ -359,7 +362,8 @@ fun MainScreen(
                     onPasteClipboard = ::pasteClipboardOnly,
                     onImportText = { controller.importConfigs(it) },
                     onPingAll = { controller.pingAllServers() },
-                    onSortByPing = { controller.sortServersByPing() }
+                    onSortByPing = { controller.sortServersByPing() },
+                    onRemoveFailed = { controller.removeUnreachableServers() }
                 )
 
                 2 -> BypassTab(
@@ -385,11 +389,13 @@ fun MainScreen(
                     configPreviewJson = uiState.configPreviewJson,
                     settings = uiState.settings,
                     currentVersion = uiState.currentVersion,
+                    shareLanIps = uiState.shareLanIps,
                     batteryUnrestricted = batteryOk,
                     onRequestBatteryUnrestricted = {
                         onRequestBatteryUnrestricted()
                         batteryOk = isBatteryUnrestricted()
                     },
+                    onRefreshShareIps = { controller.refreshShareIps() },
                     onCheckUpdates = { controller.checkForUpdatesManual() },
                     onSaveSettings = { controller.updateSettings { _ -> it } },
                     onClearLogs = { VpnRuntimeState.clearLogs() }
@@ -918,11 +924,13 @@ private fun ServersTab(
     onPasteClipboard: () -> Unit,
     onImportText: (String) -> Unit,
     onPingAll: () -> Unit,
-    onSortByPing: () -> Unit
+    onSortByPing: () -> Unit,
+    onRemoveFailed: () -> Unit
 ) {
     var manualOpen by remember { mutableStateOf(false) }
     var manualInput by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
+    val failedCount = profiles.count { it.latencyMs != null && it.latencyMs <= 0 }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -938,10 +946,32 @@ private fun ServersTab(
                 Text(if (manualOpen) "Close" else "Manual", color = InkPrimary, fontSize = 12.sp)
             }
             OutlinedButton(onClick = onPingAll, border = BorderStroke(1.dp, BorderHairline), shape = RoundedCornerShape(8.dp)) {
-                Text("Ping", color = InkPrimary, fontSize = 12.sp)
+                Text("Ping All", color = InkPrimary, fontSize = 12.sp)
             }
-            OutlinedButton(onClick = onSortByPing, border = BorderStroke(1.dp, BorderHairline), shape = RoundedCornerShape(8.dp)) {
-                Text("Sort", color = InkPrimary, fontSize = 12.sp)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = onSortByPing,
+                border = BorderStroke(1.dp, BorderHairline),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Sort by Ping", color = InkPrimary, fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = onRemoveFailed,
+                enabled = profiles.isNotEmpty(),
+                border = BorderStroke(1.dp, if (failedCount > 0) SignalCrimson else BorderHairline),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = if (failedCount > 0) "Remove Failed ($failedCount)" else "Remove Failed",
+                    color = if (failedCount > 0) SignalCrimson else InkPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
             }
         }
 
@@ -1321,113 +1351,207 @@ private fun LogsAndSettingsTab(
     configPreviewJson: String,
     settings: AppSettings,
     currentVersion: String,
+    shareLanIps: List<String>,
     batteryUnrestricted: Boolean,
     onRequestBatteryUnrestricted: () -> Unit,
+    onRefreshShareIps: () -> Unit,
     onCheckUpdates: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onClearLogs: () -> Unit
 ) {
+    val context = LocalContext.current
     var remoteDns by remember(settings.remoteDns) { mutableStateOf(settings.remoteDns) }
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
+    var mixedPortText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var autoReconnect by remember(settings.autoReconnect) { mutableStateOf(settings.autoReconnect) }
     var autoFailover by remember(settings.autoFailover) { mutableStateOf(settings.autoFailover) }
+    val primaryHost = shareLanIps.firstOrNull() ?: "192.168.43.1"
+    val effectivePort = mixedPortText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: settings.mixedPort
 
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Resilience & Updates", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Installed v$currentVersion", color = InkMuted, fontSize = 11.sp, style = MonoStyle)
-                    }
-                    OutlinedButton(onClick = onCheckUpdates, border = BorderStroke(1.dp, BorderHairline)) {
-                        Text("Check Updates", fontSize = 12.sp, color = SignalBlue)
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-Reconnect Watchdog", color = InkPrimary, fontSize = 13.sp)
-                    Switch(checked = autoReconnect, onCheckedChange = { autoReconnect = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Multi-Node Failover Pool", color = InkPrimary, fontSize = 13.sp)
-                    Switch(checked = autoFailover, onCheckedChange = { autoFailover = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Background Keep-Alive", color = InkPrimary, fontSize = 13.sp)
-                        Text(
-                            if (batteryUnrestricted) "Unrestricted (Doze exempt)" else "Restricted — tap to exempt",
-                            color = if (batteryUnrestricted) SignalEmerald else SignalAmber,
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (!batteryUnrestricted) {
-                        OutlinedButton(onClick = onRequestBatteryUnrestricted, border = BorderStroke(1.dp, BorderHairline)) {
-                            Text("Allow", fontSize = 12.sp, color = SignalBlue)
+    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Resilience & Updates", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Installed v$currentVersion", color = InkMuted, fontSize = 11.sp, style = MonoStyle)
+                        }
+                        OutlinedButton(onClick = onCheckUpdates, border = BorderStroke(1.dp, BorderHairline)) {
+                            Text("Check Updates", fontSize = 12.sp, color = SignalBlue)
                         }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = remoteDns,
-                        onValueChange = { remoteDns = it },
-                        label = { Text("Remote DoH") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = directDns,
-                        onValueChange = { directDns = it },
-                        label = { Text("Direct DNS") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Button(
-                    onClick = {
-                        onSaveSettings(
-                            settings.copy(
-                                remoteDns = remoteDns,
-                                directDns = directDns,
-                                autoReconnect = autoReconnect,
-                                autoFailover = autoFailover
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Auto-Reconnect Watchdog", color = InkPrimary, fontSize = 13.sp)
+                        Switch(checked = autoReconnect, onCheckedChange = { autoReconnect = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Multi-Node Failover Pool", color = InkPrimary, fontSize = 13.sp)
+                        Switch(checked = autoFailover, onCheckedChange = { autoFailover = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background Keep-Alive", color = InkPrimary, fontSize = 13.sp)
+                            Text(
+                                if (batteryUnrestricted) "Unrestricted (Doze exempt)" else "Restricted — tap to exempt",
+                                color = if (batteryUnrestricted) SignalEmerald else SignalAmber,
+                                fontSize = 11.sp
                             )
+                        }
+                        if (!batteryUnrestricted) {
+                            OutlinedButton(onClick = onRequestBatteryUnrestricted, border = BorderStroke(1.dp, BorderHairline)) {
+                                Text("Allow", fontSize = 12.sp, color = SignalBlue)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = remoteDns,
+                            onValueChange = { remoteDns = it },
+                            label = { Text("Remote DoH") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
                         )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = InkPrimary, contentColor = Color.White),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Save Settings")
+                        OutlinedTextField(
+                            value = directDns,
+                            onValueChange = { directDns = it },
+                            label = { Text("Direct DNS") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onSaveSettings(
+                                settings.copy(
+                                    remoteDns = remoteDns,
+                                    directDns = directDns,
+                                    mixedPort = effectivePort,
+                                    autoReconnect = autoReconnect,
+                                    autoFailover = autoFailover
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = InkPrimary, contentColor = Color.White),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Save Settings")
+                    }
                 }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Live Watchdog & sing-box Logs", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-            TextButton(onClick = onClearLogs) { Text("Clear", color = SignalBlue) }
+        item {
+            Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Hotspot & LAN VPN Share", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Let devices on your Hotspot or Wi-Fi use this VPN", color = InkMuted, fontSize = 11.5.sp)
+                        }
+                        Switch(
+                            checked = settings.shareVpnOnHotspot,
+                            onCheckedChange = { enabled ->
+                                onSaveSettings(settings.copy(shareVpnOnHotspot = enabled, mixedPort = effectivePort))
+                                onRefreshShareIps()
+                            }
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = mixedPortText,
+                            onValueChange = { mixedPortText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("HTTP / SOCKS5 Port") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onSaveSettings(settings.copy(mixedPort = effectivePort))
+                                onRefreshShareIps()
+                            },
+                            border = BorderStroke(1.dp, BorderHairline),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Apply Port", color = InkPrimary, fontSize = 12.sp)
+                        }
+                    }
+
+                    Surface(color = SubCardSurface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, BorderHairline)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (settings.shareVpnOnHotspot) "Proxy Active: $primaryHost:$effectivePort" else "Proxy Preview: $primaryHost:$effectivePort",
+                                    color = if (settings.shareVpnOnHotspot) SignalEmerald else InkSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    style = MonoStyle
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(onClick = onRefreshShareIps) {
+                                        Text("Refresh IP", fontSize = 11.5.sp, color = SignalBlue)
+                                    }
+                                    TextButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("DivineVpn Hotspot Proxy", "$primaryHost:$effectivePort"))
+                                    }) {
+                                        Text("Copy", fontSize = 11.5.sp, color = SignalBlue)
+                                    }
+                                }
+                            }
+                            if (shareLanIps.size > 1) {
+                                Text("Detected IPs: ${shareLanIps.joinToString(", ")}", color = InkMuted, fontSize = 11.sp, style = MonoStyle)
+                            }
+                            Text(
+                                text = "Turn on Mobile Hotspot, connect your other phone or laptop, and set its Wi-Fi Manual Proxy (HTTP or SOCKS5) to Host $primaryHost and Port $effectivePort.",
+                                color = InkMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        Surface(
-            color = SubCardSurface,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, BorderHairline),
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) {
-            LazyColumn(modifier = Modifier.padding(10.dp)) {
-                items(logs) { line ->
-                    Text(line, color = InkSecondary, style = MonoStyle, fontSize = 11.sp)
-                }
-                if (logs.isEmpty() && configPreviewJson.isNotEmpty()) {
-                    item {
-                        Text(configPreviewJson, color = SignalBlue, style = MonoStyle, fontSize = 11.sp)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Live Watchdog & sing-box Logs", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                TextButton(onClick = onClearLogs) { Text("Clear", color = SignalBlue) }
+            }
+        }
+
+        item {
+            Surface(
+                color = SubCardSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BorderHairline),
+                modifier = Modifier.fillMaxWidth().height(260.dp)
+            ) {
+                LazyColumn(modifier = Modifier.padding(10.dp)) {
+                    items(logs) { line ->
+                        Text(line, color = InkSecondary, style = MonoStyle, fontSize = 11.sp)
+                    }
+                    if (logs.isEmpty() && configPreviewJson.isNotEmpty()) {
+                        item {
+                            Text(configPreviewJson, color = SignalBlue, style = MonoStyle, fontSize = 11.sp)
+                        }
                     }
                 }
             }

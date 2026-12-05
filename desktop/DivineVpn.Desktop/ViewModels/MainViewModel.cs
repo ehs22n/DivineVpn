@@ -664,6 +664,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         finally { IsBusy = false; }
     }
 
+    public async Task RemoveUnreachableServersAsync()
+    {
+        IsBusy = true;
+        try { await _engine.RemoveUnreachableServersAsync(); }
+        finally { IsBusy = false; }
+    }
+
     public async Task AddOrUpdateSubscriptionAsync(string url, string? name = null, string? existingId = null)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
