@@ -25,6 +25,7 @@ public sealed class VpnEngineController : IVpnEngineController
 
     private bool _userRequestedDisconnect;
     private bool _isStartingOrReconnecting;
+    private bool _updateCheckCompleted;
     private int _reconnectAttempts;
     private int _consecutiveHealthFailures;
     private DateTime _connectedAtUtc;
@@ -93,6 +94,7 @@ public sealed class VpnEngineController : IVpnEngineController
     public async Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken ct = default)
     {
         var info = await _updateChecker.CheckForUpdateAsync(CurrentVersion, ct);
+        if (info != null) _updateCheckCompleted = true;
         _availableUpdate = info?.IsUpdateAvailable == true ? info : null;
         UpdateChecked?.Invoke(info);
         if (_availableUpdate != null)
@@ -100,6 +102,59 @@ public sealed class VpnEngineController : IVpnEngineController
             StatusMessageChanged?.Invoke($"Update available: v{_availableUpdate.LatestVersion} (current v{CurrentVersion})");
         }
         return info;
+    }
+
+    public async Task<(bool ShouldShutdown, string Message)> DownloadAndApplyUpdateAsync(
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        var target = _availableUpdate;
+        if (target == null || !target.IsUpdateAvailable)
+        {
+            target = await CheckForUpdatesAsync(ct);
+        }
+
+        if (target == null || !target.IsUpdateAvailable)
+        {
+            return (false, $"You are running the latest version (v{CurrentVersion}).");
+        }
+
+        if (!OperatingSystem.IsWindows() ||
+            string.IsNullOrWhiteSpace(target.AssetDownloadUrl) ||
+            !target.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenUpdatePage();
+            return (false, $"Opened GitHub Releases for v{target.LatestVersion} in browser.");
+        }
+
+        var scriptPath = await _updateChecker.DownloadAndPrepareWindowsUpdateAsync(
+            target,
+            AppContext.BaseDirectory,
+            progress,
+            ct);
+
+        if (string.IsNullOrWhiteSpace(scriptPath))
+        {
+            OpenUpdatePage();
+            return (false, $"Opened GitHub Releases for v{target.LatestVersion}.");
+        }
+
+        if (_connectionState != VpnConnectionState.Disconnected)
+        {
+            progress?.Report("Disconnecting tunnel before installing update…");
+            await DisconnectAsync();
+            await Task.Delay(500, ct);
+        }
+
+        progress?.Report($"Installing v{target.LatestVersion} and restarting…");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c \"\"{scriptPath}\"\"")
+        {
+            UseShellExecute = true,
+            CreateNoWindow = true,
+            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+        });
+
+        return (true, $"Installing DivineVpn v{target.LatestVersion}…");
     }
 
     public void OpenUpdatePage()
@@ -529,6 +584,10 @@ public sealed class VpnEngineController : IVpnEngineController
                 {
                     _telemetry.LatencyMs = d;
                     TelemetryUpdated?.Invoke(_telemetry);
+                    if (!_updateCheckCompleted)
+                    {
+                        await CheckForUpdatesAsync();
+                    }
                 }
                 else if (_state.Settings.AutoReconnect && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
                 {

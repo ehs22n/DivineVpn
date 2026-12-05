@@ -50,6 +50,32 @@ class VpnEngineController(private val appContext: Context) {
     private val _uiState = MutableStateFlow(EngineUiState())
     val uiState: StateFlow<EngineUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var hasCompletedUpdateCheck = false
+
+    init {
+        scope.launch {
+            VpnRuntimeState.status.collect { status ->
+                if (status == VpnStatus.CONNECTED && !hasCompletedUpdateCheck) {
+                    delay(1500)
+                    if (VpnRuntimeState.status.value == VpnStatus.CONNECTED && !hasCompletedUpdateCheck) {
+                        val update = UpdateChecker.checkForUpdate()
+                        if (update != null) {
+                            hasCompletedUpdateCheck = true
+                            val available = if (update.isUpdateAvailable) update else null
+                            if (available != null) {
+                                _uiState.value = _uiState.value.copy(
+                                    availableUpdate = available,
+                                    bannerMessage = "Update v${available.latestVersion} available on GitHub Releases."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun initializeAsync() {
         if (_uiState.value.isInitialized) return
         scope.launch {
@@ -72,6 +98,7 @@ class VpnEngineController(private val appContext: Context) {
             )
 
             val update = UpdateChecker.checkForUpdate()
+            if (update != null) hasCompletedUpdateCheck = true
             val available = if (update?.isUpdateAvailable == true) update else null
 
             delay(250)
@@ -88,6 +115,7 @@ class VpnEngineController(private val appContext: Context) {
         scope.launch {
             _uiState.value = _uiState.value.copy(isBusy = true, bannerMessage = "Checking GitHub releases…")
             val update = UpdateChecker.checkForUpdate()
+            if (update != null) hasCompletedUpdateCheck = true
             val available = if (update?.isUpdateAvailable == true) update else null
             _uiState.value = _uiState.value.copy(
                 isBusy = false,

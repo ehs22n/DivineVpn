@@ -45,6 +45,7 @@ public interface IVpnEngineController : IDisposable
 
     Task InitializeAsync(IProgress<string>? splashProgress = null, CancellationToken ct = default);
     Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken ct = default);
+    Task<(bool ShouldShutdown, string Message)> DownloadAndApplyUpdateAsync(IProgress<string>? progress = null, CancellationToken ct = default);
     void OpenUpdatePage();
 
     VpnConnectionState ConnectionState { get; }

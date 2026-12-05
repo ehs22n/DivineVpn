@@ -44,18 +44,25 @@ object UpdateChecker {
 
             val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
             var matchedApkUrl: String? = null
+            var fallbackApkUrl: String? = null
             val assets = root.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     val name = a.optString("name", "")
                     val dl = a.optString("browser_download_url", "")
-                    if (name.endsWith(".apk", true) && name.contains(primaryAbi, true) && dl.isNotBlank()) {
-                        matchedApkUrl = dl
-                        break
+                    if (name.endsWith(".apk", true) && dl.isNotBlank()) {
+                        if (name.contains(primaryAbi, true)) {
+                            matchedApkUrl = dl
+                            break
+                        }
+                        if (fallbackApkUrl == null && name.contains("universal", true)) {
+                            fallbackApkUrl = dl
+                        }
                     }
                 }
             }
+            if (matchedApkUrl == null) matchedApkUrl = fallbackApkUrl
 
             AppUpdateInfo(
                 currentVersion = current,
@@ -72,14 +79,25 @@ object UpdateChecker {
     }
 
     fun compareSemVer(current: String, remote: String): Int {
-        val cParts = current.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        val rParts = remote.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val cleanCur = current.trim().trimStart('v', 'V').substringBefore('+')
+        val cleanRem = remote.trim().trimStart('v', 'V').substringBefore('+')
+        val cCore = cleanCur.substringBefore('-')
+        val rCore = cleanRem.substringBefore('-')
+        val cPre = cleanCur.substringAfter('-', "")
+        val rPre = cleanRem.substringAfter('-', "")
+
+        val cParts = cCore.split('.').map { it.toIntOrNull() ?: 0 }
+        val rParts = rCore.split('.').map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(cParts.size, rParts.size, 3)
         for (i in 0 until maxLen) {
             val c = cParts.getOrElse(i) { 0 }
             val r = rParts.getOrElse(i) { 0 }
             if (c != r) return c.compareTo(r)
         }
-        return 0
+        return when {
+            cPre.isEmpty() && rPre.isNotEmpty() -> 1
+            cPre.isNotEmpty() && rPre.isEmpty() -> -1
+            else -> cPre.compareTo(rPre, ignoreCase = true)
+        }
     }
 }

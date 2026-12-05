@@ -1,6 +1,13 @@
 name: Release DivineVpn
 
 on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Version tag to build & release (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+        type: string
   push:
     tags:
       - "v*"
@@ -9,7 +16,35 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - name: Resolve Release Version Metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ inputs.version_tag }}"
+          else
+            RAW="${{ github.ref_name }}"
+          fi
+          RAW="$(echo "$RAW" | xargs)"
+          CLEAN="${RAW#v}"
+          CLEAN="${CLEAN#V}"
+          TAG="v${CLEAN}"
+          CORE="${CLEAN%%-*}"
+          IFS='.' read -r MAJ MIN PAT <<< "$CORE"
+          MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
+          CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$CLEAN" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+
   build-windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,13 +53,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-
-      - name: Extract Version
-        id: ver
-        shell: pwsh
-        run: |
-          $v = "${{ github.ref_name }}".TrimStart('v', 'V')
-          echo "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Fetch Windows sing-box core
         shell: pwsh
@@ -39,7 +67,8 @@ jobs:
           dotnet publish desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj `
             -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:Version=${{ steps.ver.outputs.version }} `
+            -p:Version=${{ needs.prepare.outputs.version }} `
+            -p:InformationalVersion=${{ needs.prepare.outputs.version }} `
             -o dist/windows
           New-Item -ItemType Directory -Force -Path dist/windows/core | Out-Null
           Copy-Item core-bin/win-x64/sing-box.exe dist/windows/core/sing-box.exe -Force
@@ -51,6 +80,7 @@ jobs:
           path: DivineVpn-win-x64.zip
 
   build-linux:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,10 +89,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-
-      - name: Extract Version
-        id: ver
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Fetch Linux sing-box core
         run: |
@@ -74,7 +100,8 @@ jobs:
           dotnet publish desktop/DivineVpn.Desktop/DivineVpn.Desktop.csproj \
             -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:Version="${{ steps.ver.outputs.version }}" \
+            -p:Version="${{ needs.prepare.outputs.version }}" \
+            -p:InformationalVersion="${{ needs.prepare.outputs.version }}" \
             -o dist/linux
           mkdir -p dist/linux/core
           cp core-bin/linux-x64/sing-box dist/linux/core/sing-box
@@ -83,7 +110,7 @@ jobs:
           [Desktop Entry]
           Name=DivineVpn
           Comment=Universal Cross-Platform VPN Client
-          Exec=/opt/DivineVpn/DivineVpn
+          Exec=/opt/divinevpn/DivineVpn
           Terminal=false
           Type=Application
           Categories=Network;Security;
@@ -96,6 +123,7 @@ jobs:
           path: DivineVpn-linux-x64.tar.gz
 
   build-android:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,16 +133,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-
-      - name: Extract Android Version
-        id: ver
-        run: |
-          V="${GITHUB_REF_NAME#v}"
-          IFS='.' read -r MAJ MIN PAT <<< "${V%%-*}"
-          MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
-          CODE=$((MAJ * 10000 + MIN * 100 + PAT))
-          echo "version_name=$V" >> "$GITHUB_OUTPUT"
-          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
 
       - name: Fetch Android cores
         run: |
@@ -126,8 +144,8 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon \
-            -PappVersionName="${{ steps.ver.outputs.version_name }}" \
-            -PappVersionCode="${{ steps.ver.outputs.version_code }}"
+            -PappVersionName="${{ needs.prepare.outputs.version }}" \
+            -PappVersionCode="${{ needs.prepare.outputs.version_code }}"
           cd ..
           mkdir -p dist/android
           for apk in android/app/build/outputs/apk/debug/*.apk; do
@@ -141,7 +159,7 @@ jobs:
           path: dist/android/*.apk
 
   publish-release:
-    needs: [ build-windows, build-linux, build-android ]
+    needs: [ prepare, build-windows, build-linux, build-android ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -152,5 +170,11 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: DivineVpn ${{ needs.prepare.outputs.tag }}
+          draft: false
+          prerelease: false
+          make_latest: true
           generate_release_notes: true
           files: release-assets/*

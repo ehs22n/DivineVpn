@@ -150,7 +150,7 @@
               <TextBlock Text="{Binding UpdateBannerTitle}" FontWeight="Bold" FontSize="13.5" Foreground="#1E3A8A"/>
               <TextBlock Text="{Binding UpdateBannerSubtitle}" FontSize="12" Foreground="#1D4ED8"/>
             </StackPanel>
-            <Button Grid.Column="1" Content="Download Update" Classes="accent" Click="OnOpenUpdateClick" Margin="10,0,6,0"/>
+            <Button Grid.Column="1" Content="Update Now" Classes="accent" Click="OnOpenUpdateClick" Margin="10,0,6,0"/>
             <Button Grid.Column="2" Content="Dismiss" Classes="secondary" Click="OnDismissUpdateClick"/>
           </Grid>
         </Border>
@@ -686,7 +686,7 @@
                 <TextBlock Text="{Binding UpdateCheckStatus}" FontSize="12.5" FontFamily="Consolas,Monospace" Foreground="#475569" TextWrapping="Wrap"/>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button Content="Check for Updates" Classes="secondary" Click="OnCheckUpdatesClick"/>
-                  <Button Content="Download Latest Release" Classes="accent" IsVisible="{Binding HasAvailableUpdate}" Click="OnOpenUpdateClick"/>
+                  <Button Content="Install Latest Release" Classes="accent" IsVisible="{Binding HasAvailableUpdate}" Click="OnOpenUpdateClick"/>
                 </StackPanel>
               </StackPanel>
             </Border>

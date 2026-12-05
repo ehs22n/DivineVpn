@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -184,11 +185,13 @@ public sealed class UpdateCheckService
     private const string ReleasesWebPage = "https://github.com/ehs22n/DivineVpn/releases/latest";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private static readonly HttpClient DownloadHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
 
     static UpdateCheckService()
     {
         Http.DefaultRequestHeaders.UserAgent.ParseAdd("DivineVpn-Updater/1.0");
         Http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        DownloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("DivineVpn-Updater/1.0");
     }
 
     public static string GetCurrentAppVersion()
@@ -233,12 +236,14 @@ public sealed class UpdateCheckService
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
                 var expectedToken = OperatingSystem.IsWindows() ? "win-x64" : (OperatingSystem.IsLinux() ? "linux-x64" : "");
+                var expectedExt = OperatingSystem.IsWindows() ? ".zip" : (OperatingSystem.IsLinux() ? ".tar.gz" : "");
                 foreach (var a in assets.EnumerateArray())
                 {
                     var name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
                     var dl = a.TryGetProperty("browser_download_url", out var dEl) ? dEl.GetString() : null;
                     if (!string.IsNullOrWhiteSpace(expectedToken) &&
                         name.Contains(expectedToken, StringComparison.OrdinalIgnoreCase) &&
+                        (string.IsNullOrEmpty(expectedExt) || name.EndsWith(expectedExt, StringComparison.OrdinalIgnoreCase)) &&
                         !string.IsNullOrWhiteSpace(dl))
                     {
                         assetName = name;
@@ -267,14 +272,125 @@ public sealed class UpdateCheckService
         }
     }
 
+    public async Task<string?> DownloadAndPrepareWindowsUpdateAsync(
+        UpdateInfo info,
+        string targetInstallDir,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            string.IsNullOrWhiteSpace(info.AssetDownloadUrl) ||
+            !info.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var cleanTarget = Path.GetFullPath(targetInstallDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var updateRoot = Path.Combine(Path.GetTempPath(), "DivineVpn-update");
+        var stagingDir = Path.Combine(updateRoot, "staging");
+        var zipPath = Path.Combine(updateRoot, "DivineVpn-win-x64.zip");
+
+        if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
+        Directory.CreateDirectory(stagingDir);
+        if (File.Exists(zipPath)) File.Delete(zipPath);
+
+        progress?.Report($"Downloading DivineVpn v{info.LatestVersion}…");
+        using (var resp = await DownloadHttp.GetAsync(info.AssetDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+        {
+            resp.EnsureSuccessStatusCode();
+            var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
+            await using var src = await resp.Content.ReadAsStreamAsync(ct);
+            await using var dst = File.Create(zipPath);
+            var buffer = new byte[65536];
+            long received = 0;
+            int lastReportedPct = -1;
+
+            while (true)
+            {
+                var read = await src.ReadAsync(buffer, ct);
+                if (read <= 0) break;
+                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                received += read;
+
+                if (totalBytes > 0)
+                {
+                    var pct = (int)(received * 100L / totalBytes);
+                    if (pct != lastReportedPct && (pct % 5 == 0 || pct == 100))
+                    {
+                        lastReportedPct = pct;
+                        progress?.Report($"Downloading v{info.LatestVersion}… {pct}%");
+                    }
+                }
+            }
+        }
+
+        progress?.Report($"Extracting DivineVpn v{info.LatestVersion}…");
+        ZipFile.ExtractToDirectory(zipPath, stagingDir, overwriteFiles: true);
+
+        var sourceCopyDir = stagingDir;
+        if (!File.Exists(Path.Combine(sourceCopyDir, "DivineVpn.exe")))
+        {
+            var nested = Directory.GetDirectories(stagingDir)
+                .FirstOrDefault(d => File.Exists(Path.Combine(d, "DivineVpn.exe")));
+            if (nested != null) sourceCopyDir = nested;
+        }
+
+        if (!File.Exists(Path.Combine(sourceCopyDir, "DivineVpn.exe")))
+        {
+            throw new InvalidOperationException("Downloaded archive did not contain DivineVpn.exe.");
+        }
+
+        var scriptPath = Path.Combine(updateRoot, "apply-update.cmd");
+        var script = $"""
+            @echo off
+            setlocal
+            set "SRC={sourceCopyDir}"
+            set "DST={cleanTarget}"
+            timeout /t 2 /nobreak >nul
+            taskkill /F /IM sing-box.exe >nul 2>&1
+            robocopy "%SRC%" "%DST%" /E /R:8 /W:1 /NP /NFL /NDL >nul
+            if %errorlevel% GEQ 8 (
+                xcopy "%SRC%\*" "%DST%\" /E /Y /I /Q >nul
+            )
+            start "" "%DST%\DivineVpn.exe"
+            exit /b 0
+            """;
+        await File.WriteAllTextAsync(scriptPath, script, Encoding.ASCII, ct);
+        return scriptPath;
+    }
+
     public static int CompareVersions(string current, string remote)
     {
-        if (Version.TryParse(NormalizeThreePart(current), out var cVer) &&
-            Version.TryParse(NormalizeThreePart(remote), out var rVer))
+        var cleanCurrent = StripBuildAndPrefix(current);
+        var cleanRemote = StripBuildAndPrefix(remote);
+
+        var (cCore, cPre) = SplitCoreAndPreRelease(cleanCurrent);
+        var (rCore, rPre) = SplitCoreAndPreRelease(cleanRemote);
+
+        if (Version.TryParse(NormalizeThreePart(cCore), out var cVer) &&
+            Version.TryParse(NormalizeThreePart(rCore), out var rVer))
         {
-            return cVer.CompareTo(rVer);
+            var coreCmp = cVer.CompareTo(rVer);
+            if (coreCmp != 0) return coreCmp;
+
+            if (string.IsNullOrEmpty(cPre) && !string.IsNullOrEmpty(rPre)) return 1;
+            if (!string.IsNullOrEmpty(cPre) && string.IsNullOrEmpty(rPre)) return -1;
+            return string.Compare(cPre, rPre, StringComparison.OrdinalIgnoreCase);
         }
-        return string.Compare(current, remote, StringComparison.OrdinalIgnoreCase);
+        return string.Compare(cleanCurrent, cleanRemote, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StripBuildAndPrefix(string? v)
+    {
+        var s = (v ?? "").Trim().TrimStart('v', 'V');
+        var plus = s.IndexOf('+');
+        return plus > 0 ? s[..plus] : s;
+    }
+
+    private static (string Core, string Pre) SplitCoreAndPreRelease(string v)
+    {
+        var dash = v.IndexOf('-');
+        return dash > 0 ? (v[..dash], v[(dash + 1)..]) : (v, "");
     }
 
     private static string NormalizeThreePart(string v)
@@ -284,6 +400,7 @@ public sealed class UpdateCheckService
         var parts = core.Split('.', StringSplitOptions.RemoveEmptyEntries);
         return parts.Length switch
         {
+            0 => "0.0.0",
             1 => $"{parts[0]}.0.0",
             2 => $"{parts[0]}.{parts[1]}.0",
             _ => $"{parts[0]}.{parts[1]}.{parts[2]}"

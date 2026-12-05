@@ -1,6 +1,7 @@
 using DivineVpn.Desktop.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
@@ -278,6 +279,15 @@ public partial class MainWindow : Window
         if (Vm != null) await Vm.CheckForUpdatesAsync();
     }
 
-    private void OnOpenUpdateClick(object? sender, RoutedEventArgs e) => Vm?.OpenUpdateDownload();
+    private async void OnOpenUpdateClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm == null) return;
+        var shouldShutdown = await Vm.DownloadAndInstallUpdateAsync();
+        if (shouldShutdown && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            Vm.Dispose();
+            desktop.Shutdown();
+        }
+    }
     private void OnDismissUpdateClick(object? sender, RoutedEventArgs e) => Vm?.DismissUpdateBanner();
 }

@@ -539,7 +539,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         ? $"DivineVpn v{_availableUpdate.LatestVersion} is available"
         : string.Empty;
     public string UpdateBannerSubtitle => _availableUpdate != null
-        ? $"You are running v{_availableUpdate.CurrentVersion}. Download the latest release from GitHub."
+        ? $"You are running v{_availableUpdate.CurrentVersion}. Click Update Now to download and apply v{_availableUpdate.LatestVersion}."
         : string.Empty;
     public string UpdateCheckStatus { get => _updateCheckStatus; set { _updateCheckStatus = value; OnPropertyChanged(); } }
 
@@ -562,6 +562,35 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             {
                 UpdateCheckStatus = $"You are running the latest version (v{info.CurrentVersion}).";
             }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task<bool> DownloadAndInstallUpdateAsync()
+    {
+        if (IsBusy) return false;
+        IsBusy = true;
+        var progress = new Progress<string>(msg => Dispatcher.UIThread.Post(() =>
+        {
+            UpdateCheckStatus = msg;
+            StatusMessage = msg;
+        }));
+        try
+        {
+            var (shouldShutdown, message) = await _engine.DownloadAndApplyUpdateAsync(progress);
+            UpdateCheckStatus = message;
+            StatusMessage = message;
+            return shouldShutdown;
+        }
+        catch (Exception ex)
+        {
+            var err = $"Update failed: {ex.Message}";
+            UpdateCheckStatus = err;
+            StatusMessage = err;
+            return false;
         }
         finally
         {

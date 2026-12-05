@@ -272,7 +272,10 @@ public class ParserAndConfigTests
             Assert.Equal("steam.exe", loaded.Settings.BypassApps[0].ProcessName);
 
             Assert.True(UpdateCheckService.CompareVersions("1.0.0", "1.0.1") < 0);
+            Assert.True(UpdateCheckService.CompareVersions("v1.0.0", "v1.0.1") < 0);
             Assert.True(UpdateCheckService.CompareVersions("1.2.0", "1.10.0") < 0);
+            Assert.True(UpdateCheckService.CompareVersions("1.0.1-beta.1", "1.0.1") < 0);
+            Assert.True(UpdateCheckService.CompareVersions("1.0.1+abc123", "1.0.1") == 0);
             Assert.Equal(0, UpdateCheckService.CompareVersions("1.2.3", "1.2.3"));
         }
         finally
