@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -82,6 +84,130 @@ public sealed class SubscriptionService
     }
 }
 
+public static class NetworkDiagnosticsService
+{
+    public static async Task<Dictionary<string, string[]>> ResolveServerHostsAsync(
+        IEnumerable<ServerProfile> profiles,
+        int timeoutMs = 1500,
+        CancellationToken ct = default)
+    {
+        var hosts = profiles
+            .Select(p => p.Server?.Trim() ?? string.Empty)
+            .Where(h => !string.IsNullOrWhiteSpace(h) && !IPAddress.TryParse(h, out _))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var result = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        if (hosts.Count == 0) return result;
+
+        var tasks = hosts.Select(async host =>
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(timeoutMs);
+                var addrs = await Dns.GetHostAddressesAsync(host, cts.Token);
+                var ipv4 = addrs
+                    .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
+                    .Select(a => a.ToString())
+                    .Distinct()
+                    .ToArray();
+                if (ipv4.Length > 0) return (host, ipv4);
+
+                var any = addrs
+                    .Where(a => !IPAddress.IsLoopback(a))
+                    .Select(a => a.ToString())
+                    .Distinct()
+                    .ToArray();
+                return (host, any);
+            }
+            catch
+            {
+                return (host, Array.Empty<string>());
+            }
+        });
+
+        foreach (var (host, ips) in await Task.WhenAll(tasks))
+        {
+            if (ips.Length > 0) result[host] = ips;
+        }
+        return result;
+    }
+
+    public static string? GetPhysicalDnsServer()
+    {
+        try
+        {
+            var candidates = new List<(int Score, string Ip)>();
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.GigabitEthernet))
+                    continue;
+
+                var desc = $"{nic.Name} {nic.Description}".ToLowerInvariant();
+                if (desc.Contains("wintun") || desc.Contains("tunnel") || desc.Contains("tap") ||
+                    desc.Contains("hyper-v") || desc.Contains("wsl") || desc.Contains("vmware") ||
+                    desc.Contains("virtualbox") || desc.Contains("bluetooth") || desc.Contains("vpn"))
+                    continue;
+
+                var props = nic.GetIPProperties();
+                bool hasGw = props.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(g.Address));
+                foreach (var dns in props.DnsAddresses)
+                {
+                    if (dns.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(dns)) continue;
+                    var bytes = dns.GetAddressBytes();
+                    // Ignore APIPA (169.254.x.x) and TEST-NET virtual ranges (198.51.100.x)
+                    if (bytes[0] == 169 && bytes[1] == 254) continue;
+                    if (bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100) continue;
+                    candidates.Add((hasGw ? 0 : 1, dns.ToString()));
+                }
+            }
+            return candidates.OrderBy(c => c.Score).Select(c => c.Ip).FirstOrDefault();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static int FindAvailablePort(int preferredPort)
+    {
+        for (int candidate = preferredPort; candidate < preferredPort + 25; candidate++)
+        {
+            if (CanBindLoopback(candidate)) return candidate;
+        }
+        try
+        {
+            using var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            l.Stop();
+            return port;
+        }
+        catch
+        {
+            return preferredPort;
+        }
+    }
+
+    private static bool CanBindLoopback(int port)
+    {
+        if (port is < 1024 or > 65535) return false;
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}
+
 public static class PingService
 {
     public static async Task<int> TcpPingAsync(string host, int port, int timeoutMs = 3500, CancellationToken ct = default)
@@ -131,11 +257,21 @@ public sealed class ClashApiClient
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(4) };
 
+    public async Task<bool> IsReadyAsync(int clashPort, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync($"http://127.0.0.1:{clashPort}/version", ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
     public async Task<int> TestProxyDelayAsync(int clashPort, string tag = "proxy", int timeoutMs = 5000, CancellationToken ct = default)
     {
         try
         {
-            var url = $"http://127.0.0.1:{clashPort}/proxies/{Uri.EscapeDataString(tag)}/delay?timeout={timeoutMs}&url=http://www.gstatic.com/generate_204";
+            var url = $"http://127.0.0.1:{clashPort}/proxies/{Uri.EscapeDataString(tag)}/delay?timeout={timeoutMs}&url=http://connectivitycheck.gstatic.com/generate_204";
             var json = await _http.GetStringAsync(url, ct);
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("delay", out var delayEl) && delayEl.TryGetInt32(out var ms))

@@ -34,7 +34,9 @@ public static class SingBoxConfigGenerator
         ServerProfile profile,
         AppSettings settings,
         IEnumerable<ServerProfile>? failoverBackups = null,
-        bool androidMode = false)
+        bool androidMode = false,
+        IReadOnlyDictionary<string, string[]>? preResolvedHosts = null,
+        string? detectedDirectDns = null)
     {
         var root = new JsonObject
         {
@@ -61,24 +63,82 @@ public static class SingBoxConfigGenerator
             .ToList();
 
         var directDnsVal = settings.DirectDns?.Trim() ?? "auto";
-        var directDnsObj = string.IsNullOrWhiteSpace(directDnsVal) ||
-                           directDnsVal.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
-                           directDnsVal.Equals("local", StringComparison.OrdinalIgnoreCase)
-            ? new JsonObject { ["tag"] = "dns-direct", ["type"] = "local" }
-            : new JsonObject { ["tag"] = "dns-direct", ["type"] = "udp", ["server"] = directDnsVal };
+        JsonObject directDnsObj;
+        if (string.IsNullOrWhiteSpace(directDnsVal) ||
+            directDnsVal.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+            directDnsVal.Equals("local", StringComparison.OrdinalIgnoreCase))
+        {
+            directDnsObj = !string.IsNullOrWhiteSpace(detectedDirectDns)
+                ? new JsonObject { ["tag"] = "dns-direct", ["type"] = "udp", ["server"] = detectedDirectDns }
+                : new JsonObject { ["tag"] = "dns-direct", ["type"] = "local" };
+        }
+        else
+        {
+            directDnsObj = new JsonObject { ["tag"] = "dns-direct", ["type"] = "udp", ["server"] = directDnsVal };
+        }
+
+        var remoteDnsRaw = string.IsNullOrWhiteSpace(settings.RemoteDns) ? "1.1.1.1" : settings.RemoteDns.Trim();
+        JsonObject remoteDnsObj;
+        if (remoteDnsRaw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(remoteDnsRaw, UriKind.Absolute, out var dohUri))
+        {
+            remoteDnsObj = new JsonObject
+            {
+                ["tag"] = "dns-remote",
+                ["type"] = "https",
+                ["server"] = dohUri.Host,
+                ["path"] = string.IsNullOrEmpty(dohUri.PathAndQuery) ? "/dns-query" : dohUri.PathAndQuery,
+                ["detour"] = finalOutbound
+            };
+        }
+        else if (System.Net.IPAddress.TryParse(remoteDnsRaw, out _))
+        {
+            remoteDnsObj = new JsonObject
+            {
+                ["tag"] = "dns-remote",
+                ["type"] = "tcp",
+                ["server"] = remoteDnsRaw,
+                ["detour"] = finalOutbound
+            };
+        }
+        else
+        {
+            remoteDnsObj = new JsonObject
+            {
+                ["tag"] = "dns-remote",
+                ["type"] = "https",
+                ["server"] = remoteDnsRaw,
+                ["detour"] = finalOutbound
+            };
+        }
 
         // DNS configuration
         var dnsServers = new JsonArray
         {
-            new JsonObject
-            {
-                ["tag"] = "dns-remote",
-                ["type"] = "https",
-                ["server"] = string.IsNullOrWhiteSpace(settings.RemoteDns) ? "1.1.1.1" : settings.RemoteDns.Trim(),
-                ["detour"] = finalOutbound
-            },
+            remoteDnsObj,
             directDnsObj
         };
+
+        if (preResolvedHosts is { Count: > 0 })
+        {
+            var predefined = new JsonObject();
+            foreach (var kv in preResolvedHosts)
+            {
+                if (kv.Value.Length == 0) continue;
+                var arr = new JsonArray();
+                foreach (var ip in kv.Value) arr.Add(ip);
+                predefined[kv.Key] = arr;
+            }
+            if (predefined.Count > 0)
+            {
+                dnsServers.Insert(0, new JsonObject
+                {
+                    ["tag"] = "dns-hosts",
+                    ["type"] = "hosts",
+                    ["predefined"] = predefined
+                });
+            }
+        }
 
         var dnsRules = new JsonArray();
         var combinedDnsSuffixes = new List<string>();
@@ -136,7 +196,7 @@ public static class SingBoxConfigGenerator
                 ["type"] = "tun",
                 ["tag"] = "tun-in",
                 ["address"] = new JsonArray { "172.19.0.1/30" },
-                ["mtu"] = 9000,
+                ["mtu"] = 1400,
                 ["auto_route"] = true,
                 ["strict_route"] = true,
                 ["stack"] = "mixed"
@@ -149,7 +209,7 @@ public static class SingBoxConfigGenerator
         var outbounds = new JsonArray();
         var backups = (failoverBackups ?? Enumerable.Empty<ServerProfile>())
             .Where(b => b.Id != profile.Id && b.Protocol != ProxyProtocol.WireGuard)
-            .Take(6)
+            .Take(15)
             .ToList();
 
         if (profile.Protocol == ProxyProtocol.WireGuard)
@@ -162,13 +222,13 @@ public static class SingBoxConfigGenerator
         else if (settings.AutoFailover && backups.Count > 0)
         {
             var tags = new JsonArray { "node-primary" };
-            outbounds.Add(BuildProxyOutbound(profile, "node-primary"));
+            outbounds.Add(BuildProxyOutbound(profile, "node-primary", preResolvedHosts));
 
             for (int i = 0; i < backups.Count; i++)
             {
                 var tag = $"node-backup-{i + 1}";
                 tags.Add(tag);
-                outbounds.Add(BuildProxyOutbound(backups[i], tag));
+                outbounds.Add(BuildProxyOutbound(backups[i], tag, preResolvedHosts));
             }
 
             outbounds.Add(new JsonObject
@@ -176,15 +236,15 @@ public static class SingBoxConfigGenerator
                 ["type"] = "urltest",
                 ["tag"] = "proxy",
                 ["outbounds"] = tags,
-                ["url"] = "https://www.gstatic.com/generate_204",
-                ["interval"] = "20s",
-                ["tolerance"] = 100,
+                ["url"] = "http://connectivitycheck.gstatic.com/generate_204",
+                ["interval"] = "15s",
+                ["tolerance"] = 80,
                 ["idle_timeout"] = "30m"
             });
         }
         else
         {
-            outbounds.Add(BuildProxyOutbound(profile, "proxy"));
+            outbounds.Add(BuildProxyOutbound(profile, "proxy", preResolvedHosts));
         }
 
         outbounds.Add(new JsonObject
@@ -332,7 +392,10 @@ public static class SingBoxConfigGenerator
         };
     }
 
-    private static JsonObject BuildProxyOutbound(ServerProfile p, string tag)
+    private static JsonObject BuildProxyOutbound(
+        ServerProfile p,
+        string tag,
+        IReadOnlyDictionary<string, string[]>? preResolvedHosts)
     {
         if (p.Protocol == ProxyProtocol.RawJson && !string.IsNullOrWhiteSpace(p.RawOutboundJson))
         {
@@ -344,18 +407,28 @@ public static class SingBoxConfigGenerator
             }
         }
 
+        var hasPreResolved = !string.IsNullOrWhiteSpace(p.Server) &&
+                             preResolvedHosts != null &&
+                             preResolvedHosts.ContainsKey(p.Server.Trim());
+
         var ob = new JsonObject();
         switch (p.Protocol)
         {
             case ProxyProtocol.Vless:
+                var secLower = (p.Security ?? "none").ToLowerInvariant();
+                var netLower = (p.Network ?? "tcp").ToLowerInvariant();
                 ob["type"] = "vless";
                 ob["tag"] = tag;
                 ob["server"] = p.Server;
                 ob["server_port"] = p.Port;
                 ob["uuid"] = p.Uuid ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(p.Flow))
+                if (!string.IsNullOrWhiteSpace(p.Flow) &&
+                    (netLower == "tcp" || string.IsNullOrEmpty(netLower)) &&
+                    (secLower == "tls" || secLower == "reality"))
+                {
                     ob["flow"] = p.Flow;
-                AttachDialStability(ob);
+                }
+                AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
                 AttachTls(ob, p);
                 break;
@@ -368,7 +441,7 @@ public static class SingBoxConfigGenerator
                 ob["uuid"] = p.Uuid ?? string.Empty;
                 ob["security"] = string.IsNullOrWhiteSpace(p.Method) ? "auto" : p.Method;
                 if (p.AlterId > 0) ob["alter_id"] = p.AlterId;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
                 AttachTls(ob, p);
                 break;
@@ -379,7 +452,7 @@ public static class SingBoxConfigGenerator
                 ob["server"] = p.Server;
                 ob["server_port"] = p.Port;
                 ob["password"] = p.Password ?? string.Empty;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
                 AttachTls(ob, p);
                 break;
@@ -391,7 +464,7 @@ public static class SingBoxConfigGenerator
                 ob["server_port"] = p.Port;
                 ob["method"] = string.IsNullOrWhiteSpace(p.Method) ? "aes-256-gcm" : p.Method;
                 ob["password"] = p.Password ?? string.Empty;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 break;
 
             case ProxyProtocol.Hysteria2:
@@ -409,7 +482,7 @@ public static class SingBoxConfigGenerator
                         obfsObj["password"] = p.ObfsPassword;
                     ob["obfs"] = obfsObj;
                 }
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 AttachTls(ob, p, forceTls: true);
                 break;
 
@@ -424,7 +497,7 @@ public static class SingBoxConfigGenerator
                 ob["udp_relay_mode"] = string.IsNullOrWhiteSpace(p.UdpRelayMode) ? "native" : p.UdpRelayMode;
                 ob["heartbeat"] = "10s";
                 ob["zero_rtt_handshake"] = false;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 AttachTls(ob, p, forceTls: true);
                 break;
 
@@ -435,7 +508,7 @@ public static class SingBoxConfigGenerator
                 ob["server_port"] = p.Port;
                 if (!string.IsNullOrWhiteSpace(p.Username)) ob["username"] = p.Username;
                 if (!string.IsNullOrWhiteSpace(p.Password)) ob["password"] = p.Password;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 break;
 
             case ProxyProtocol.Http:
@@ -445,7 +518,7 @@ public static class SingBoxConfigGenerator
                 ob["server_port"] = p.Port;
                 if (!string.IsNullOrWhiteSpace(p.Username)) ob["username"] = p.Username;
                 if (!string.IsNullOrWhiteSpace(p.Password)) ob["password"] = p.Password;
-                AttachDialStability(ob);
+                AttachDialStability(ob, hasPreResolved);
                 AttachTls(ob, p);
                 break;
 
@@ -458,10 +531,15 @@ public static class SingBoxConfigGenerator
         return ob;
     }
 
-    private static void AttachDialStability(JsonObject ob)
+    private static void AttachDialStability(JsonObject ob, bool hasPreResolvedHost)
     {
         ob["connect_timeout"] = "8s";
+        ob["tcp_fast_open"] = true;
         ob["udp_fragment"] = true;
+        if (hasPreResolvedHost)
+        {
+            ob["domain_resolver"] = "dns-hosts";
+        }
     }
 
     private static void AttachTransport(JsonObject ob, ServerProfile p)
@@ -549,6 +627,11 @@ public static class SingBoxConfigGenerator
             if (!string.IsNullOrWhiteSpace(p.RealityShortId))
                 reality["short_id"] = p.RealityShortId;
             tls["reality"] = reality;
+        }
+        else if (p.Protocol != ProxyProtocol.Hysteria2 && p.Protocol != ProxyProtocol.Tuic)
+        {
+            tls["fragment"] = true;
+            tls["fragment_fallback_delay"] = "300ms";
         }
 
         ob["tls"] = tls;

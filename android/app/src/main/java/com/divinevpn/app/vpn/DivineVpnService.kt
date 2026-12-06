@@ -25,15 +25,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URL
 
 class DivineVpnService : VpnService() {
@@ -138,9 +144,17 @@ class DivineVpnService : VpnService() {
             singBoxExe.setExecutable(true, true)
 
             val backups = selectDiverseBackups(profile, profiles, settings.autoFailover)
+            val preResolvedHosts = resolveServerHosts(listOf(profile) + backups)
+            val detectedDirectDns = findPhysicalDirectDns()
 
             val configFile = File(filesDir, "sing-box.json")
-            val configJson = SingBoxConfigGenerator.generate(profile, settings, backups)
+            val configJson = SingBoxConfigGenerator.generate(
+                profile = profile,
+                settings = settings,
+                failoverBackups = backups,
+                preResolvedHosts = preResolvedHosts,
+                detectedDirectDns = detectedDirectDns
+            )
             configFile.writeText(configJson, Charsets.UTF_8)
             VpnRuntimeState.setConfigJson(configJson)
 
@@ -219,7 +233,7 @@ class DivineVpnService : VpnService() {
                 updateNotification("Connected: ${profile.name}")
             }
 
-            startWatchdogAndMonitoring(settings.clashApiPort, settings.autoReconnect, settings.autoFailover)
+            startWatchdogAndMonitoring(settings.clashApiPort, settings.autoReconnect, settings.autoFailover, profile.id)
         } catch (e: Exception) {
             VpnRuntimeState.appendLog("[ERROR] ${e.message}")
             if (!userRequestedStop && settings.autoReconnect && reconnectCount < 6) {
@@ -232,7 +246,7 @@ class DivineVpnService : VpnService() {
         }
     }
 
-    private fun startWatchdogAndMonitoring(clashPort: Int, autoReconnect: Boolean, autoFailover: Boolean) {
+    private fun startWatchdogAndMonitoring(clashPort: Int, autoReconnect: Boolean, autoFailover: Boolean, activeProfileId: String) {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             var prevTx = 0L
@@ -251,8 +265,8 @@ class DivineVpnService : VpnService() {
             if (initDelay > 0) {
                 VpnRuntimeState.setDelay(initDelay)
             } else if (!userRequestedStop && autoReconnect && autoFailover) {
-                VpnRuntimeState.appendLog("[WATCHDOG] Primary node unreachable on current network; failing over…")
-                rotateBackupProfile()
+                VpnRuntimeState.appendLog("[WATCHDOG] Active pool unresponsive on current network; probing all servers for fastest node…")
+                rotateToFastestReachableProfile(activeProfileId)
                 scheduleAutoReconnect("Primary unreachable on current network")
                 return@launch
             }
@@ -336,19 +350,92 @@ class DivineVpnService : VpnService() {
         val profiles = repo.loadProfiles()
         val next = profiles
             .filter { it.id != settings.selectedProfileId }
-            .sortedBy { if ((it.latencyMs ?: -1) > 0) it.latencyMs!! else Int.MAX_VALUE }
+            .sortedBy { val ms = it.latencyMs ?: -1; if (ms > 0) ms else if (it.latencyMs == null) Int.MAX_VALUE - 1 else Int.MAX_VALUE }
             .firstOrNull() ?: return
         repo.saveSettings(settings.copy(selectedProfileId = next.id))
         VpnRuntimeState.appendLog("[WATCHDOG] Failover switched to ${next.name}")
     }
 
-    private fun bindActivePhysicalNetwork() {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val active = cm.activeNetwork ?: return
-        val caps = cm.getNetworkCapabilities(active) ?: return
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            runCatching { setUnderlyingNetworks(arrayOf(active)) }
+    private suspend fun rotateToFastestReachableProfile(failedId: String) {
+        val repo = AppRepository(applicationContext)
+        val settings = repo.loadSettings()
+        val profiles = repo.loadProfiles()
+        if (profiles.size <= 1) return
+
+        val latencyMap = repo.pingAll(profiles)
+        val updated = profiles.map { it.copy(latencyMs = latencyMap[it.id]) }
+        repo.saveProfiles(updated)
+
+        val fastest = updated
+            .filter { it.id != failedId && (it.latencyMs ?: -1) > 0 }
+            .minByOrNull { it.latencyMs!! }
+            ?: updated.firstOrNull { it.id != failedId }
+            ?: return
+
+        repo.saveSettings(settings.copy(selectedProfileId = fastest.id))
+        VpnRuntimeState.appendLog("[WATCHDOG] Selected fastest reachable node: ${fastest.name} (${fastest.latencyMs} ms)")
+    }
+
+    private fun findPhysicalNetwork(): Network? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val active = cm.activeNetwork
+        if (active != null) {
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                return active
+            }
         }
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }
+
+    private fun findPhysicalDirectDns(): String? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val net = findPhysicalNetwork() ?: return null
+        val lp = cm.getLinkProperties(net) ?: return null
+        val ip4 = lp.dnsServers
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+        if (!ip4.isNullOrBlank()) return ip4
+        return "223.5.5.5"
+    }
+
+    private suspend fun resolveServerHosts(profiles: List<com.divinevpn.app.model.ServerProfile>): Map<String, List<String>> =
+        coroutineScope {
+            val net = findPhysicalNetwork()
+            val v4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+            val hosts = profiles
+                .map { it.server.trim() }
+                .filter { it.isNotBlank() && !v4Regex.matches(it) && !it.contains(':') }
+                .distinct()
+            if (hosts.isEmpty()) return@coroutineScope emptyMap()
+
+            hosts.map { host ->
+                async(Dispatchers.IO) {
+                    val ips = withTimeoutOrNull(1800L) {
+                        runCatching {
+                            val addrs = if (net != null) net.getAllByName(host) else InetAddress.getAllByName(host)
+                            val ipv4 = addrs.filterIsInstance<Inet4Address>()
+                                .filter { !it.isLoopbackAddress }
+                                .mapNotNull { it.hostAddress }
+                                .distinct()
+                            ipv4.ifEmpty {
+                                addrs.filter { !it.isLoopbackAddress }.mapNotNull { it.hostAddress }.distinct()
+                            }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    host to ips
+                }
+            }.awaitAll().filter { it.second.isNotEmpty() }.toMap()
+        }
+
+    private fun bindActivePhysicalNetwork() {
+        val net = findPhysicalNetwork() ?: return
+        runCatching { setUnderlyingNetworks(arrayOf(net)) }
     }
 
     private fun registerNetworkCallback(clashPort: Int, autoReconnect: Boolean) {
@@ -431,9 +518,9 @@ class DivineVpnService : VpnService() {
 
     private fun queryClashDelay(clashPort: Int): Int {
         return try {
-            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=4000&url=http://www.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 4500
+            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 5500
             }
             if (conn.responseCode == 200) {
                 JSONObject(conn.inputStream.bufferedReader().readText()).optInt("delay", -1)
@@ -487,15 +574,15 @@ class DivineVpnService : VpnService() {
         if (!enabled) return emptyList()
         val candidates = all
             .filter { it.id != primary.id && it.protocol != ProxyProtocol.WIREGUARD }
-            .sortedBy { if ((it.latencyMs ?: -1) > 0) it.latencyMs!! else Int.MAX_VALUE }
+            .sortedBy { val ms = it.latencyMs ?: -1; if (ms > 0) ms else if (it.latencyMs == null) Int.MAX_VALUE - 1 else Int.MAX_VALUE }
         val picked = mutableListOf<com.divinevpn.app.model.ServerProfile>()
-        for (group in candidates.groupBy { it.protocolBadge }.values) {
+        for (group in candidates.groupBy { it.protocolBadge to it.port }.values) {
             picked.add(group.first())
-            if (picked.size >= 6) return picked
+            if (picked.size >= 15) return picked
         }
         for (c in candidates) {
             if (picked.none { it.id == c.id }) picked.add(c)
-            if (picked.size >= 6) break
+            if (picked.size >= 15) break
         }
         return picked
     }

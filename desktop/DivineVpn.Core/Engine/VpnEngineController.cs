@@ -28,10 +28,14 @@ public sealed class VpnEngineController : IVpnEngineController
     private bool _updateCheckCompleted;
     private int _reconnectAttempts;
     private int _consecutiveHealthFailures;
+    private int _activeMixedPort;
+    private int _activeClashPort;
     private DateTime _connectedAtUtc;
     private DateTime _lastWatchdogTickUtc;
     private long _lastTotalUp;
     private long _lastTotalDown;
+
+    private int ActiveClashPort => _activeClashPort > 0 ? _activeClashPort : _state.Settings.ClashApiPort;
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly Timer _watchdogTimer;
@@ -356,7 +360,7 @@ public sealed class VpnEngineController : IVpnEngineController
     {
         if (_connectionState == VpnConnectionState.Connected)
         {
-            var ms = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort);
+            var ms = await _clashApi.TestProxyDelayAsync(ActiveClashPort);
             if (ms > 0 && SelectedProfile != null)
             {
                 SelectedProfile.LatencyMs = ms;
@@ -524,7 +528,7 @@ public sealed class VpnEngineController : IVpnEngineController
         return path;
     }
 
-    private async Task StartCoreInternalAsync(bool isReconnect)
+    private async Task StartCoreInternalAsync(bool isReconnect, bool forceProxyFallback = false)
     {
         var profile = SelectedProfile;
         if (profile == null)
@@ -532,6 +536,8 @@ public sealed class VpnEngineController : IVpnEngineController
             StatusMessageChanged?.Invoke("Select or import a server configuration before connecting.");
             return;
         }
+
+        bool needProxyFallbackRetry = false;
 
         await _lifecycleLock.WaitAsync();
         try
@@ -556,14 +562,56 @@ public sealed class VpnEngineController : IVpnEngineController
 
             // Pick diverse healthy backup profiles for native sing-box urltest auto-failover
             var backups = SelectDiverseBackups(profile);
+            var candidateNodes = new List<ServerProfile> { profile };
+            candidateNodes.AddRange(backups);
 
-            var json = SingBoxConfigGenerator.Generate(profile, _state.Settings, backups);
+            // Resolve server hostnames via OS native DNS & detect active physical DNS so sing-box never stalls
+            var resolvedHosts = await NetworkDiagnosticsService.ResolveServerHostsAsync(candidateNodes, timeoutMs: 1500);
+            var detectedDns = NetworkDiagnosticsService.GetPhysicalDnsServer();
+
+            _activeMixedPort = NetworkDiagnosticsService.FindAvailablePort(_state.Settings.MixedPort > 0 ? _state.Settings.MixedPort : 10808);
+            _activeClashPort = NetworkDiagnosticsService.FindAvailablePort(_state.Settings.ClashApiPort > 0 ? _state.Settings.ClashApiPort : 19090);
+            if (_activeClashPort == _activeMixedPort)
+            {
+                _activeClashPort = NetworkDiagnosticsService.FindAvailablePort(_activeMixedPort + 1);
+            }
+
+            bool effectiveTunMode = !forceProxyFallback && _state.Settings.TunMode;
+            var runtimeSettings = new AppSettings
+            {
+                TunMode = effectiveTunMode,
+                RoutingMode = _state.Settings.RoutingMode,
+                MixedPort = _activeMixedPort,
+                ClashApiPort = _activeClashPort,
+                RemoteDns = _state.Settings.RemoteDns,
+                DirectDns = _state.Settings.DirectDns,
+                SelectedProfileId = _state.Settings.SelectedProfileId,
+                MinimizeToTray = _state.Settings.MinimizeToTray,
+                AutoReconnect = _state.Settings.AutoReconnect,
+                AutoFailover = _state.Settings.AutoFailover,
+                BypassDomains = _state.Settings.BypassDomains,
+                BypassApps = _state.Settings.BypassApps
+            };
+
+            var json = SingBoxConfigGenerator.Generate(
+                profile,
+                runtimeSettings,
+                backups,
+                androidMode: false,
+                preResolvedHosts: resolvedHosts,
+                detectedDirectDns: detectedDns);
             _activeConfigJson = json;
             _storage.WriteActiveConfig(json);
 
-            var (ok, msg) = await _coreRunner.StartAsync(corePath, _storage.ActiveConfigPath, _state.Settings.TunMode);
+            var (ok, msg) = await _coreRunner.StartAsync(corePath, _storage.ActiveConfigPath, effectiveTunMode);
             if (!ok)
             {
+                if (effectiveTunMode)
+                {
+                    LogReceived?.Invoke($"[WATCHDOG] TUN startup failed ({msg}); switching to System Proxy fallback…");
+                    needProxyFallbackRetry = true;
+                    return;
+                }
                 _proxyAdapter.ClearProxy();
                 SetConnectionState(VpnConnectionState.Disconnected);
                 StatusMessageChanged?.Invoke(msg);
@@ -571,10 +619,27 @@ public sealed class VpnEngineController : IVpnEngineController
                 return;
             }
 
-            if (!_state.Settings.TunMode)
+            // Confirm Clash API comes online when TUN mode was requested (handles UAC/Wintun failures)
+            if (effectiveTunMode)
             {
-                _proxyAdapter.SetProxy("127.0.0.1", _state.Settings.MixedPort, _state.Settings.BypassDomains);
-                LogReceived?.Invoke($"[ENGINE] System proxy active on 127.0.0.1:{_state.Settings.MixedPort}");
+                bool ready = false;
+                for (int i = 0; i < 12 && !ready && !_userRequestedDisconnect; i++)
+                {
+                    await Task.Delay(200);
+                    ready = await _clashApi.IsReadyAsync(_activeClashPort);
+                }
+                if (!ready && !_coreRunner.IsRunning && !_userRequestedDisconnect)
+                {
+                    LogReceived?.Invoke("[WATCHDOG] Elevated TUN exited during startup; falling back to System Proxy mode…");
+                    needProxyFallbackRetry = true;
+                    return;
+                }
+            }
+
+            if (!effectiveTunMode)
+            {
+                _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains);
+                LogReceived?.Invoke($"[ENGINE] System proxy active on 127.0.0.1:{_activeMixedPort}");
             }
             else
             {
@@ -597,17 +662,18 @@ public sealed class VpnEngineController : IVpnEngineController
 
             SetConnectionState(VpnConnectionState.Connected);
             TelemetryUpdated?.Invoke(_telemetry);
-            StatusMessageChanged?.Invoke($"Connected to {profile.Name} ({(_state.Settings.TunMode ? "TUN VPN" : "System Proxy")})");
+            StatusMessageChanged?.Invoke($"Connected to {profile.Name} ({(effectiveTunMode ? "TUN VPN" : "System Proxy")})");
 
             // Start 1-second telemetry & watchdog loop
             _watchdogTimer.Change(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
 
-            // Post-connect verification: if primary stalls right after connect, auto-rotate
+            // Post-connect verification: if primary stalls right after connect, auto-rotate to fastest reachable node
+            var clashPort = ActiveClashPort;
             _ = Task.Run(async () =>
             {
-                await Task.Delay(1800);
+                await Task.Delay(1500);
                 if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-                var d = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort, timeoutMs: 4500);
+                var d = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 5000);
                 if (d > 0)
                 {
                     _telemetry.LatencyMs = d;
@@ -619,13 +685,29 @@ public sealed class VpnEngineController : IVpnEngineController
                 }
                 else if (_state.Settings.AutoReconnect && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
                 {
-                    LogReceived?.Invoke("[WATCHDOG] Primary server unresponsive on this network; failing over…");
+                    LogReceived?.Invoke("[WATCHDOG] Active pool unresponsive; scanning servers for fastest reachable node…");
+                    await PingService.PingAllAsync(_state.Profiles);
+                    var fastestAlive = _state.Profiles
+                        .Where(p => p.Id != profile.Id && p.LatencyMs is > 0)
+                        .OrderBy(p => p.LatencyMs!.Value)
+                        .FirstOrDefault();
+                    if (fastestAlive != null)
+                    {
+                        _state.Settings.SelectedProfileId = fastestAlive.Id;
+                        SaveAndNotify();
+                    }
                     await TriggerAutoReconnectAsync("Primary unreachable on current network");
                 }
             });
         }
         catch (Exception ex)
         {
+            if (!forceProxyFallback && _state.Settings.TunMode)
+            {
+                LogReceived?.Invoke($"[WATCHDOG] TUN initialization error ({ex.Message}); retrying via System Proxy…");
+                needProxyFallbackRetry = true;
+                return;
+            }
             _coreRunner.Stop();
             _proxyAdapter.ClearProxy();
             SetConnectionState(VpnConnectionState.Disconnected);
@@ -635,6 +717,12 @@ public sealed class VpnEngineController : IVpnEngineController
         finally
         {
             _isStartingOrReconnecting = false;
+            _lifecycleLock.Release();
+        }
+
+        if (needProxyFallbackRetry && !_userRequestedDisconnect)
+        {
+            await StartCoreInternalAsync(isReconnect: true, forceProxyFallback: true);
         }
     }
 
@@ -665,10 +753,11 @@ public sealed class VpnEngineController : IVpnEngineController
         LogReceived?.Invoke("[WATCHDOG] Network interface change detected; flushing stale sockets…");
         _ = Task.Run(async () =>
         {
-            await _clashApi.CloseAllConnectionsAsync(_state.Settings.ClashApiPort);
+            var clashPort = ActiveClashPort;
+            await _clashApi.CloseAllConnectionsAsync(clashPort);
             await Task.Delay(900);
             if (_userRequestedDisconnect || _connectionState == VpnConnectionState.Disconnected) return;
-            var delay = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort, timeoutMs: 3500);
+            var delay = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 3500);
             if (delay <= 0 && _state.Settings.AutoReconnect)
             {
                 await TriggerAutoReconnectAsync("Network interface switched");
@@ -690,13 +779,15 @@ public sealed class VpnEngineController : IVpnEngineController
         var drift = (now - _lastWatchdogTickUtc).TotalSeconds;
         _lastWatchdogTickUtc = now;
 
+        var clashPort = ActiveClashPort;
+
         // Detect OS sleep/hibernate wake-up: try soft socket flush first
         if (drift > 12 && _state.Settings.AutoReconnect)
         {
             LogReceived?.Invoke($"[WATCHDOG] System wake detected ({drift:0}s pause); refreshing tunnel sockets…");
-            await _clashApi.CloseAllConnectionsAsync(_state.Settings.ClashApiPort);
+            await _clashApi.CloseAllConnectionsAsync(clashPort);
             await Task.Delay(800);
-            var wakeProbe = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort, timeoutMs: 3500);
+            var wakeProbe = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 3500);
             if (wakeProbe <= 0)
             {
                 await TriggerAutoReconnectAsync("System resumed from sleep");
@@ -705,7 +796,7 @@ public sealed class VpnEngineController : IVpnEngineController
         }
 
         // Poll traffic stats from Clash API
-        var snap = await _clashApi.GetTrafficSnapshotAsync(_state.Settings.ClashApiPort);
+        var snap = await _clashApi.GetTrafficSnapshotAsync(clashPort);
         if (snap != null)
         {
             var upDiff = _lastTotalUp > 0 ? Math.Max(0, snap.TotalUpBytes - _lastTotalUp) : 0;
@@ -727,12 +818,12 @@ public sealed class VpnEngineController : IVpnEngineController
         var uptimeSec = (int)(now - _connectedAtUtc).TotalSeconds;
         if (uptimeSec > 5 && uptimeSec % 12 == 0)
         {
-            var probe = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort, timeoutMs: 4000);
+            var probe = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 4000);
             if (probe <= 0)
             {
                 await Task.Delay(1200);
                 if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-                probe = await _clashApi.TestProxyDelayAsync(_state.Settings.ClashApiPort, timeoutMs: 4000);
+                probe = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 4000);
             }
 
             if (probe > 0)
@@ -745,7 +836,7 @@ public sealed class VpnEngineController : IVpnEngineController
             {
                 _consecutiveHealthFailures++;
                 LogReceived?.Invoke($"[WATCHDOG] Health probe failed ({_consecutiveHealthFailures}/2); flushing stale sockets…");
-                await _clashApi.CloseAllConnectionsAsync(_state.Settings.ClashApiPort);
+                await _clashApi.CloseAllConnectionsAsync(clashPort);
                 if (_consecutiveHealthFailures >= 2 && _state.Settings.AutoReconnect)
                 {
                     await TriggerAutoReconnectAsync("Tunnel health check stalled");
@@ -800,20 +891,20 @@ public sealed class VpnEngineController : IVpnEngineController
         if (!_state.Settings.AutoFailover) return [];
         var candidates = _state.Profiles
             .Where(p => p.Id != primary.Id && p.Protocol != ProxyProtocol.WireGuard)
-            .OrderBy(p => p.LatencyMs is > 0 ? p.LatencyMs.Value : int.MaxValue)
+            .OrderBy(p => p.LatencyMs is > 0 ? p.LatencyMs.Value : (p.LatencyMs == null ? int.MaxValue - 1 : int.MaxValue))
             .ToList();
 
-        // Pick one of each distinct protocol first so ISP protocol-blocking is bypassed automatically
+        // Pick one of each distinct (ProtocolBadge, Port) pair first so Reality 9090, TLS 8443, etc. all participate
         var picked = new List<ServerProfile>();
-        foreach (var group in candidates.GroupBy(c => c.ProtocolBadge))
+        foreach (var group in candidates.GroupBy(c => (c.ProtocolBadge, c.Port)))
         {
             picked.Add(group.First());
-            if (picked.Count >= 6) return picked;
+            if (picked.Count >= 15) return picked;
         }
         foreach (var c in candidates)
         {
             if (picked.All(x => x.Id != c.Id)) picked.Add(c);
-            if (picked.Count >= 6) break;
+            if (picked.Count >= 15) break;
         }
         return picked;
     }

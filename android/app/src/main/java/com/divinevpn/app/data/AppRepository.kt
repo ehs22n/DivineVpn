@@ -108,7 +108,7 @@ class AppRepository(private val context: Context) {
 
     suspend fun testClashDelay(clashPort: Int): Int = withContext(Dispatchers.IO) {
         try {
-            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://www.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000
                 readTimeout = 6000
             }

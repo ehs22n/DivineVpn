@@ -1,5 +1,6 @@
 package com.divinevpn.app
 
+import com.divinevpn.app.config.SingBoxConfigGenerator
 import com.divinevpn.app.model.AppSettings
 import com.divinevpn.app.model.BypassDomainRule
 import com.divinevpn.app.model.ProxyProtocol
@@ -139,5 +140,29 @@ class QrShareRoundTripTest {
         assertEquals(10888, roundTripped.mixedPort)
         assertEquals(1, roundTripped.bypassDomains.size)
         assertTrue(roundTripped.bypassedPackages.contains("com.example.bank"))
+    }
+
+    @Test
+    fun androidConfigGeneratesPreResolvedHostsAndTlsFragment() {
+        val links = """
+            vless://a3276a28-2be5-4d29-a20b-24bdde72e75d@185.79.158.169:9090?encryption=none&security=reality&type=tcp&sni=www.jetbrains.com&fp=chrome&pbk=KcG0J5yvtAz1PesJQhEEOYvwXTByLW3eYDUdNbEgC2k&sid=6479e7998e395eb9#Germany-Reality
+            vless://a3276a28-2be5-4d29-a20b-24bdde72e75d@static.224.138.28.2.clients.your-server.de:8443?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=static.241.103.99.91.clients.your-server.de&fp=chrome&alpn=h2%2Chttp%2F1.1#Germany-Direct
+        """.trimIndent()
+        val profiles = ShareLinkParser.parseMany(links)
+        assertEquals(2, profiles.size)
+
+        val json = SingBoxConfigGenerator.generate(
+            profile = profiles[1],
+            settings = AppSettings(autoFailover = true),
+            failoverBackups = profiles,
+            preResolvedHosts = mapOf("static.224.138.28.2.clients.your-server.de" to listOf("2.28.138.224")),
+            detectedDirectDns = "5.200.200.200"
+        )
+
+        assertTrue(json.contains("\"dns-hosts\""))
+        assertTrue(json.contains("\"domain_resolver\": \"dns-hosts\""))
+        assertTrue(json.contains("\"fragment\": true"))
+        assertTrue(json.contains("\"5.200.200.200\""))
+        assertTrue(json.contains("\"urltest\""))
     }
 }

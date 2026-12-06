@@ -7,6 +7,8 @@ import com.divinevpn.app.model.ServerProfile
 import org.json.JSONArray
 import org.json.JSONObject
 
+import java.net.URI
+
 object SingBoxConfigGenerator {
 
     private val iranBypassSuffixes = listOf(
@@ -19,7 +21,9 @@ object SingBoxConfigGenerator {
     fun generate(
         profile: ServerProfile,
         settings: AppSettings,
-        failoverBackups: List<ServerProfile> = emptyList()
+        failoverBackups: List<ServerProfile> = emptyList(),
+        preResolvedHosts: Map<String, List<String>> = emptyMap(),
+        detectedDirectDns: String? = null
     ): String {
         val root = JSONObject()
         root.put("log", JSONObject().apply {
@@ -46,9 +50,17 @@ object SingBoxConfigGenerator {
 
         val directDnsVal = settings.directDns.trim()
         val directDnsObj = if (directDnsVal.isBlank() || directDnsVal.equals("auto", true) || directDnsVal.equals("local", true)) {
-            JSONObject().apply {
-                put("tag", "dns-direct")
-                put("type", "local")
+            if (!detectedDirectDns.isNullOrBlank()) {
+                JSONObject().apply {
+                    put("tag", "dns-direct")
+                    put("type", "udp")
+                    put("server", detectedDirectDns)
+                }
+            } else {
+                JSONObject().apply {
+                    put("tag", "dns-direct")
+                    put("type", "local")
+                }
             }
         } else {
             JSONObject().apply {
@@ -58,14 +70,49 @@ object SingBoxConfigGenerator {
             }
         }
 
-        // DNS
-        val dnsServers = JSONArray().apply {
-            put(JSONObject().apply {
+        val remoteDnsRaw = settings.remoteDns.trim().ifBlank { "1.1.1.1" }
+        val remoteDnsObj = when {
+            remoteDnsRaw.startsWith("https://", ignoreCase = true) -> {
+                val uri = runCatching { URI(remoteDnsRaw) }.getOrNull()
+                JSONObject().apply {
+                    put("tag", "dns-remote")
+                    put("type", "https")
+                    put("server", uri?.host?.ifBlank { "1.1.1.1" } ?: "1.1.1.1")
+                    val path = listOfNotNull(uri?.rawPath?.takeIf { it.isNotBlank() }, uri?.rawQuery?.let { "?$it" }).joinToString("")
+                    if (path.isNotBlank()) put("path", path)
+                    put("detour", finalOutbound)
+                }
+            }
+            isIpLiteral(remoteDnsRaw) -> JSONObject().apply {
+                put("tag", "dns-remote")
+                put("type", "tcp")
+                put("server", remoteDnsRaw)
+                put("detour", finalOutbound)
+            }
+            else -> JSONObject().apply {
                 put("tag", "dns-remote")
                 put("type", "https")
-                put("server", settings.remoteDns.ifBlank { "1.1.1.1" })
+                put("server", remoteDnsRaw)
                 put("detour", finalOutbound)
-            })
+            }
+        }
+
+        // DNS
+        val dnsServers = JSONArray().apply {
+            if (preResolvedHosts.isNotEmpty()) {
+                val preObj = JSONObject()
+                preResolvedHosts.forEach { (host, ips) ->
+                    if (ips.isNotEmpty()) preObj.put(host, JSONArray(ips))
+                }
+                if (preObj.length() > 0) {
+                    put(JSONObject().apply {
+                        put("tag", "dns-hosts")
+                        put("type", "hosts")
+                        put("predefined", preObj)
+                    })
+                }
+            }
+            put(remoteDnsObj)
             put(directDnsObj)
         }
 
@@ -104,7 +151,7 @@ object SingBoxConfigGenerator {
         val outbounds = JSONArray()
         val backups = failoverBackups
             .filter { it.id != profile.id && it.protocol != ProxyProtocol.WIREGUARD }
-            .take(6)
+            .take(15)
 
         if (profile.protocol == ProxyProtocol.WIREGUARD) {
             root.put("endpoints", JSONArray().apply {
@@ -112,23 +159,23 @@ object SingBoxConfigGenerator {
             })
         } else if (settings.autoFailover && backups.isNotEmpty()) {
             val tags = mutableListOf("node-primary")
-            outbounds.put(buildProxyOutbound(profile, "node-primary"))
+            outbounds.put(buildProxyOutbound(profile, "node-primary", preResolvedHosts))
             backups.forEachIndexed { idx, b ->
                 val tag = "node-backup-${idx + 1}"
                 tags.add(tag)
-                outbounds.put(buildProxyOutbound(b, tag))
+                outbounds.put(buildProxyOutbound(b, tag, preResolvedHosts))
             }
             outbounds.put(JSONObject().apply {
                 put("type", "urltest")
                 put("tag", "proxy")
                 put("outbounds", JSONArray(tags))
-                put("url", "https://www.gstatic.com/generate_204")
-                put("interval", "20s")
-                put("tolerance", 100)
+                put("url", "http://connectivitycheck.gstatic.com/generate_204")
+                put("interval", "15s")
+                put("tolerance", 80)
                 put("idle_timeout", "30m")
             })
         } else {
-            outbounds.put(buildProxyOutbound(profile, "proxy"))
+            outbounds.put(buildProxyOutbound(profile, "proxy", preResolvedHosts))
         }
 
         outbounds.put(JSONObject().apply {
@@ -199,21 +246,34 @@ object SingBoxConfigGenerator {
         }
     }
 
-    private fun buildProxyOutbound(p: ServerProfile, tag: String): JSONObject {
+    private fun buildProxyOutbound(
+        p: ServerProfile,
+        tag: String,
+        preResolvedHosts: Map<String, List<String>>
+    ): JSONObject {
         if (p.protocol == ProxyProtocol.RAW_JSON && !p.rawOutboundJson.isNullOrBlank()) {
             return JSONObject(p.rawOutboundJson).apply { put("tag", tag) }
         }
+
+        val hasPreResolved = preResolvedHosts[p.server.trim()]?.isNotEmpty() == true
 
         return JSONObject().apply {
             put("tag", tag)
             when (p.protocol) {
                 ProxyProtocol.VLESS -> {
+                    val secLower = p.security.lowercase()
+                    val netLower = p.network.lowercase()
                     put("type", "vless")
                     put("server", p.server)
                     put("server_port", p.port)
                     put("uuid", p.uuid ?: "")
-                    if (!p.flow.isNullOrBlank()) put("flow", p.flow)
-                    attachDialStability(this)
+                    if (!p.flow.isNullOrBlank() &&
+                        (netLower == "tcp" || netLower.isBlank()) &&
+                        (secLower == "tls" || secLower == "reality")
+                    ) {
+                        put("flow", p.flow)
+                    }
+                    attachDialStability(this, hasPreResolved)
                     attachTransport(this, p)
                     attachTls(this, p, false)
                 }
@@ -224,7 +284,7 @@ object SingBoxConfigGenerator {
                     put("uuid", p.uuid ?: "")
                     put("security", p.method?.ifBlank { "auto" } ?: "auto")
                     if (p.alterId > 0) put("alter_id", p.alterId)
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                     attachTransport(this, p)
                     attachTls(this, p, false)
                 }
@@ -233,7 +293,7 @@ object SingBoxConfigGenerator {
                     put("server", p.server)
                     put("server_port", p.port)
                     put("password", p.password ?: "")
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                     attachTransport(this, p)
                     attachTls(this, p, false)
                 }
@@ -243,7 +303,7 @@ object SingBoxConfigGenerator {
                     put("server_port", p.port)
                     put("method", p.method?.ifBlank { "aes-256-gcm" } ?: "aes-256-gcm")
                     put("password", p.password ?: "")
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                 }
                 ProxyProtocol.HYSTERIA2 -> {
                     put("type", "hysteria2")
@@ -258,7 +318,7 @@ object SingBoxConfigGenerator {
                             if (!p.obfsPassword.isNullOrBlank()) put("password", p.obfsPassword)
                         })
                     }
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                     attachTls(this, p, true)
                 }
                 ProxyProtocol.TUIC -> {
@@ -271,7 +331,7 @@ object SingBoxConfigGenerator {
                     put("udp_relay_mode", p.udpRelayMode ?: "native")
                     put("heartbeat", "10s")
                     put("zero_rtt_handshake", false)
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                     attachTls(this, p, true)
                 }
                 ProxyProtocol.SOCKS -> {
@@ -280,7 +340,7 @@ object SingBoxConfigGenerator {
                     put("server_port", p.port)
                     if (!p.username.isNullOrBlank()) put("username", p.username)
                     if (!p.password.isNullOrBlank()) put("password", p.password)
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                 }
                 ProxyProtocol.HTTP -> {
                     put("type", "http")
@@ -288,7 +348,7 @@ object SingBoxConfigGenerator {
                     put("server_port", p.port)
                     if (!p.username.isNullOrBlank()) put("username", p.username)
                     if (!p.password.isNullOrBlank()) put("password", p.password)
-                    attachDialStability(this)
+                    attachDialStability(this, hasPreResolved)
                     attachTls(this, p, false)
                 }
                 else -> put("type", "direct")
@@ -296,9 +356,18 @@ object SingBoxConfigGenerator {
         }
     }
 
-    private fun attachDialStability(ob: JSONObject) {
+    private fun attachDialStability(ob: JSONObject, hasPreResolved: Boolean) {
         ob.put("connect_timeout", "8s")
+        ob.put("tcp_fast_open", true)
         ob.put("udp_fragment", true)
+        if (hasPreResolved) {
+            ob.put("domain_resolver", "dns-hosts")
+        }
+    }
+
+    private fun isIpLiteral(value: String): Boolean {
+        val v4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        return v4.matches(value) || value.contains(':')
     }
 
     private fun attachTransport(ob: JSONObject, p: ServerProfile) {
@@ -356,6 +425,9 @@ object SingBoxConfigGenerator {
                 put("public_key", p.realityPublicKey ?: "")
                 if (!p.realityShortId.isNullOrBlank()) put("short_id", p.realityShortId)
             })
+        } else if (p.protocol != ProxyProtocol.HYSTERIA2 && p.protocol != ProxyProtocol.TUIC) {
+            tls.put("fragment", true)
+            tls.put("fragment_fallback_delay", "300ms")
         }
         ob.put("tls", tls)
     }

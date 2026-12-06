@@ -1,15 +1,12 @@
-# DivineVpn v1.1.0
+# DivineVpn v1.1.1
 
-## What's New
-- **Phone-to-Phone QR Code Sharing & Built-in QR Scanner (Android):**
-  - Every server config on Phone 1 generates a clean, scannable QR code (including configs imported from Clash YAML, WireGuard `.conf`, or raw JSON via full `ShareLinkSerializer` URI reconstruction), with Copy Link and Android Share sheet actions.
-  - Added a built-in **Scan QR** CameraX + ZXing scanner dialog accessible from both **Overview** and **Servers**, featuring live reticle framing, flashlight toggle, and **Pick Image** from gallery/screenshots so a second phone can scan and import a config or subscription immediately.
-- **Hotspot & LAN VPN Share (SQLite-Persisted, Android):**
-  - Share the active VPN tunnel over HTTP & SOCKS5 with devices connected to your phone's hotspot; settings persist in SQLite (`DivineVpn.db`) and load at startup during the splash screen.
-- **Prune Unreachable Servers (Android & Desktop):**
-  - Added **Remove Failed** in the **Servers** tab to automatically clean up unreachable configs that fail ping.
-- **1-Click Self-Updater & Post-Connect Release Check:**
-  - Automatically retries GitHub Release update checks once the VPN tunnel connects, with 1-click update installation and restart on Windows.
+## Highlights — Maximum Connection Stability & ISP DPI Bypass
+- **Instant Pre-Resolved Server DNS (`dns-hosts` + Physical Adapter Detection):** Resolves domain-based VLESS/VMess/Trojan servers via the OS/physical network resolver before launching `sing-box`, eliminating `context deadline exceeded` timeouts on Android (where `/etc/resolv.conf` is absent) and multi-adapter Windows systems.
+- **Native TLS Fragmentation for Direct TLS / Vision Nodes:** Enables `fragment` + `fragment_fallback_delay` on TCP TLS outbounds (`xtls-rprx-vision`, WebSocket/HTTPUpgrade TLS) to bypass SNI inspection and connection resets on restricted networks.
+- **Fast Encrypted Tunnel DNS (`TCP` / `HTTPS`) & Smarter Multi-Node `urltest` Pool:**
+  - Expanded failover pool up to **15** diverse nodes grouped by both protocol and port (`VLESS-REALITY`, `VLESS`, `Trojan`, etc.).
+  - Faster health probes (`15s` interval, `80ms` tolerance) and immediate full-scan failover to the fastest reachable server if the selected node stalls on startup.
+  - Automatic Windows TUN-to-System-Proxy fallback and dynamic port binding if default local ports are occupied.
 
 ## Assets Included
 - **Windows (x64):** `DivineVpn-win-x64.zip`
