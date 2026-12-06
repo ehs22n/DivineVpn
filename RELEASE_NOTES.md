@@ -1,13 +1,18 @@
-# DivineVpn v1.1.3
+# DivineVpn v1.1.4
 
 ## What's Fixed
-- **Fixed Android QR Code Camera Scanner Crash/Failure:**
-  - Replaced the nested `Dialog` camera host (which caused `ContextThemeWrapper cannot be cast to LifecycleOwner` / `SurfaceView` preview failures on Android) with a full-screen overlay bound directly to the unwrapped `LifecycleOwner`.
-  - Switched `PreviewView` to `ImplementationMode.COMPATIBLE`, added `ResolutionSelector` (`1280x720`), proper `ProcessCameraProvider.unbindAll()` cleanup on close/reopen, back-to-front camera fallback, and a manual **Flip** camera toggle alongside **Flash** and **Pick Image**.
-- **Consistent Signing & Backup/Restore (carried from v1.1.2+):**
-  - Signed with the permanent repository release keystore so updates after `v1.1.2+` install directly in place without erasing SQLite settings or servers.
+- **Fixed Android "Package Appears to Be Invalid" Install Error:**
+  - Switched signing certificate to **`SHA256withRSA`** and explicitly enabled **APK Signature Schemes v1 + v2 + v3** (`enableV1Signing`, `enableV2Signing`, `enableV3Signing`) so stock Android, MIUI/HyperOS, Samsung OneUI, and file managers all validate and install the package cleanly.
+  - Added **`DivineVpn-universal-release.apk`** (`isUniversalApk = true`) alongside ABI-specific APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`), eliminating `INSTALL_FAILED_NO_MATCHING_ABIS` errors if an incompatible ABI split was chosen.
+  - Disabled release resource path shortening (`android.enableResourceOptimizations=false`) for maximum Android PackageParser compatibility.
+  - *(Note: If you currently have an older debug/v1.1.2/v1.1.3 build installed, uninstall it once before installing v1.1.4; use Settings -> Copy Backup first if needed. Every version from v1.1.4+ installs directly in place.)*
+- **Includes All Recent Improvements:**
+  - Full-screen Android CameraX QR scanner + Phone-to-Phone QR share links (`v1.1.3`).
+  - Instant `dns-hosts` pre-resolution + TLS Fragmentation for maximum VPN stability (`v1.1.1`).
+  - Hotspot & LAN VPN Share (`SQLite`), Remove Failed servers, Backup & Restore (`v1.1.2`).
 
 ## Assets Included
+- **Android Universal (Recommended if unsure):** `DivineVpn-universal-release.apk`
+- **Android ABI Splits:** `DivineVpn-arm64-v8a-release.apk`, `DivineVpn-armeabi-v7a-release.apk`, `DivineVpn-x86_64-release.apk`
 - **Windows (x64):** `DivineVpn-win-x64.zip`
 - **Linux (x64):** `DivineVpn-linux-x64.tar.gz`
-- **Android APKs:** `DivineVpn-arm64-v8a-release.apk`, `DivineVpn-armeabi-v7a-release.apk`, `DivineVpn-x86_64-release.apk`

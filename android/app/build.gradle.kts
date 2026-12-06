@@ -12,8 +12,8 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10103
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.3"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10104
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.4"
     }
 
     splits {
@@ -21,7 +21,7 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = false
+            isUniversalApk = true
         }
     }
 
@@ -32,6 +32,9 @@ android {
             storePassword = System.getenv("ANDROID_KEYSTORE_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
             keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "divinevpn"
             keyPassword = System.getenv("ANDROID_KEY_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
