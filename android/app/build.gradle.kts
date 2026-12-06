@@ -12,17 +12,16 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10105
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.5"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10106
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.6"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
-        }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     signingConfigs {
@@ -32,9 +31,9 @@ android {
             storePassword = System.getenv("ANDROID_KEYSTORE_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
             keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "divinevpn"
             keyPassword = System.getenv("ANDROID_KEY_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
-            enableV1Signing = true
+            enableV1Signing = false
             enableV2Signing = true
-            enableV3Signing = true
+            enableV3Signing = false
         }
     }
 
@@ -45,6 +44,9 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("consistent")
+            vcsInfo {
+                include = false
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -66,11 +68,27 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            excludes += listOf("lib/x86/**")
+        }
+        resources {
+            excludes += listOf(
+                "META-INF/*.version",
+                "META-INF/version-control-info.textproto",
+                "META-INF/com/android/build/gradle/**",
+                "kotlin-tooling-metadata.json",
+                "assets/dexopt/**"
+            )
         }
     }
     lint {
         abortOnError = false
         checkReleaseBuilds = false
+    }
+}
+
+tasks.configureEach {
+    if (name.contains("ArtProfile")) {
+        enabled = false
     }
 }
 

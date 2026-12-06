@@ -44,7 +44,8 @@ object UpdateChecker {
 
             val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
             var matchedApkUrl: String? = null
-            var fallbackApkUrl: String? = null
+            var universalApkUrl: String? = null
+            var anyApkUrl: String? = null
             val assets = root.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -52,17 +53,18 @@ object UpdateChecker {
                     val name = a.optString("name", "")
                     val dl = a.optString("browser_download_url", "")
                     if (name.endsWith(".apk", true) && dl.isNotBlank()) {
+                        if (anyApkUrl == null) anyApkUrl = dl
                         if (name.contains(primaryAbi, true)) {
                             matchedApkUrl = dl
                             break
                         }
-                        if (fallbackApkUrl == null && name.contains("universal", true)) {
-                            fallbackApkUrl = dl
+                        if (universalApkUrl == null && name.contains("universal", true)) {
+                            universalApkUrl = dl
                         }
                     }
                 }
             }
-            if (matchedApkUrl == null) matchedApkUrl = fallbackApkUrl
+            if (matchedApkUrl == null) matchedApkUrl = universalApkUrl ?: anyApkUrl
 
             AppUpdateInfo(
                 currentVersion = current,

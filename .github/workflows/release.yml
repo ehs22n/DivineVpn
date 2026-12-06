@@ -152,7 +152,11 @@ jobs:
           mkdir -p dist/android
           for apk in android/app/build/outputs/apk/release/*.apk; do
             base=$(basename "$apk")
-            cp "$apk" "dist/android/${base/app-/DivineVpn-}"
+            if [ "$base" = "app-release.apk" ]; then
+              cp "$apk" "dist/android/DivineVpn-universal-release.apk"
+            else
+              cp "$apk" "dist/android/${base/app-/DivineVpn-}"
+            fi
           done
 
       - uses: actions/upload-artifact@v4

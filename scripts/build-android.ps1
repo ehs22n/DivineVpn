@@ -24,7 +24,7 @@ try {
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Remove-Item (Join-Path $Out "*.apk") -Force -ErrorAction SilentlyContinue
 Get-ChildItem (Join-Path $AndroidDir "app\build\outputs\apk\release") -Filter "*.apk" | ForEach-Object {
-    $newName = $_.Name -replace "^app-", "DivineVpn-"
+    $newName = if ($_.Name -eq "app-release.apk") { "DivineVpn-universal-release.apk" } else { $_.Name -replace "^app-", "DivineVpn-" }
     Copy-Item $_.FullName (Join-Path $Out $newName) -Force
 }
 Write-Host "Android APKs ready at: $Out"
