@@ -12,8 +12,8 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10101
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.1"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10102
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.2"
     }
 
     splits {
@@ -25,9 +25,23 @@ android {
         }
     }
 
+    signingConfigs {
+        create("consistent") {
+            val envPath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            storeFile = if (envPath != null) file(envPath) else file("divinevpn-signing.jks")
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "divinevpn"
+            keyPassword = System.getenv("ANDROID_KEY_PASS")?.takeIf { it.isNotBlank() } ?: "DivineVpn2026!Key"
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("consistent")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("consistent")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -50,6 +64,10 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 }
 

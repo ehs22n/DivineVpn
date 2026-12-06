@@ -43,8 +43,8 @@ jobs:
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh android
 
-      - name: Compile Android Kotlin Debug
+      - name: Compile Android Kotlin & Run Unit Tests
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon

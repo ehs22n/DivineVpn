@@ -143,12 +143,12 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon \
+          ./gradlew assembleRelease --no-daemon \
             -PappVersionName="${{ needs.prepare.outputs.version }}" \
             -PappVersionCode="${{ needs.prepare.outputs.version_code }}"
           cd ..
           mkdir -p dist/android
-          for apk in android/app/build/outputs/apk/debug/*.apk; do
+          for apk in android/app/build/outputs/apk/release/*.apk; do
             base=$(basename "$apk")
             cp "$apk" "dist/android/${base/app-/DivineVpn-}"
           done

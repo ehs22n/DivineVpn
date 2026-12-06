@@ -15,7 +15,7 @@ $GradleCmd = if ($CachedGradle) { $CachedGradle } else { Join-Path $AndroidDir "
 
 Push-Location $AndroidDir
 try {
-    & $GradleCmd assembleDebug --no-daemon
+    & $GradleCmd assembleRelease --no-daemon
     if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
@@ -23,7 +23,7 @@ try {
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Remove-Item (Join-Path $Out "*.apk") -Force -ErrorAction SilentlyContinue
-Get-ChildItem (Join-Path $AndroidDir "app\build\outputs\apk\debug") -Filter "*.apk" | ForEach-Object {
+Get-ChildItem (Join-Path $AndroidDir "app\build\outputs\apk\release") -Filter "*.apk" | ForEach-Object {
     $newName = $_.Name -replace "^app-", "DivineVpn-"
     Copy-Item $_.FullName (Join-Path $Out $newName) -Force
 }

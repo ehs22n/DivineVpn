@@ -1,10 +1,12 @@
 package com.divinevpn.app
 
 import com.divinevpn.app.config.SingBoxConfigGenerator
+import com.divinevpn.app.data.BackupCodec
 import com.divinevpn.app.model.AppSettings
 import com.divinevpn.app.model.BypassDomainRule
 import com.divinevpn.app.model.ProxyProtocol
 import com.divinevpn.app.model.ServerProfile
+import com.divinevpn.app.model.SubscriptionGroup
 import com.divinevpn.app.parser.QrCodeCodec
 import com.divinevpn.app.parser.ShareLinkParser
 import com.divinevpn.app.parser.ShareLinkSerializer
@@ -164,5 +166,42 @@ class QrShareRoundTripTest {
         assertTrue(json.contains("\"fragment\": true"))
         assertTrue(json.contains("\"5.200.200.200\""))
         assertTrue(json.contains("\"urltest\""))
+    }
+
+    @Test
+    fun backupCodecExportsAndRestoresAllState() {
+        val settings = AppSettings(
+            mixedPort = 10999,
+            shareVpnOnHotspot = true,
+            bypassDomains = listOf(BypassDomainRule(pattern = "bank.ir", includeSubdomains = true)),
+            bypassedPackages = setOf("com.bank.app")
+        )
+        val profiles = listOf(
+            ServerProfile(
+                id = "srv1",
+                name = "Germany-Node",
+                protocol = ProxyProtocol.VLESS,
+                server = "185.79.158.169",
+                port = 9090,
+                uuid = "a3276a28-2be5-4d29-a20b-24bdde72e75d",
+                security = "reality",
+                sni = "www.jetbrains.com"
+            )
+        )
+        val subs = listOf(
+            SubscriptionGroup(id = "sub1", name = "MainSub", url = "https://example.com/sub")
+        )
+
+        val json = BackupCodec.exportJson(settings, profiles, subs)
+        val restored = BackupCodec.importJson(json)
+        assertNotNull(restored)
+        assertEquals(10999, restored!!.settings.mixedPort)
+        assertTrue(restored.settings.shareVpnOnHotspot)
+        assertEquals(1, restored.settings.bypassDomains.size)
+        assertTrue(restored.settings.bypassedPackages.contains("com.bank.app"))
+        assertEquals(1, restored.profiles.size)
+        assertEquals("Germany-Node", restored.profiles[0].name)
+        assertEquals(1, restored.subscriptions.size)
+        assertEquals("MainSub", restored.subscriptions[0].name)
     }
 }

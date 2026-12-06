@@ -7,6 +7,7 @@ import com.divinevpn.app.BuildConfig
 import com.divinevpn.app.config.SingBoxConfigGenerator
 import com.divinevpn.app.data.AppRepository
 import com.divinevpn.app.data.AppUpdateInfo
+import com.divinevpn.app.data.BackupCodec
 import com.divinevpn.app.data.InstalledAppInfo
 import com.divinevpn.app.data.UpdateChecker
 import com.divinevpn.app.model.*
@@ -429,6 +430,30 @@ class VpnEngineController(private val appContext: Context) {
         val next = transform(_uiState.value.settings)
         mutateState(newSettings = next, banner = "Settings saved.")
         reloadIfActive()
+    }
+
+    fun exportBackupJson(): String {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(bannerMessage = "Backup JSON generated (${cur.profiles.size} server(s)).")
+        return BackupCodec.exportJson(cur.settings, cur.profiles, cur.subscriptions)
+    }
+
+    fun restoreBackupJson(raw: String): Boolean {
+        val bundle = BackupCodec.importJson(raw)
+        if (bundle == null) {
+            _uiState.value = _uiState.value.copy(bannerMessage = "Clipboard does not contain a valid DivineVpn backup JSON.")
+            return false
+        }
+        val sel = bundle.profiles.firstOrNull { it.id == bundle.settings.selectedProfileId }?.id
+            ?: bundle.profiles.firstOrNull()?.id
+        mutateState(
+            newSettings = bundle.settings.copy(selectedProfileId = sel),
+            newProfiles = bundle.profiles,
+            newSubs = bundle.subscriptions,
+            banner = "Restored ${bundle.profiles.size} server(s), ${bundle.subscriptions.size} subscription(s) & settings to SQLite."
+        )
+        reloadIfActive()
+        return true
     }
 
     private fun reloadIfActive() {

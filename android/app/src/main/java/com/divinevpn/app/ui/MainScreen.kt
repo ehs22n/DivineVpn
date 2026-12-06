@@ -402,6 +402,8 @@ fun MainScreen(
                     onRefreshShareIps = { controller.refreshShareIps() },
                     onCheckUpdates = { controller.checkForUpdatesManual() },
                     onSaveSettings = { controller.updateSettings { _ -> it } },
+                    onExportBackup = { controller.exportBackupJson() },
+                    onRestoreBackup = { controller.restoreBackupJson(it) },
                     onClearLogs = { VpnRuntimeState.clearLogs() }
                 )
             }
@@ -1393,6 +1395,8 @@ private fun LogsAndSettingsTab(
     onRefreshShareIps: () -> Unit,
     onCheckUpdates: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
+    onExportBackup: () -> String,
+    onRestoreBackup: (String) -> Boolean,
     onClearLogs: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1557,6 +1561,60 @@ private fun LogsAndSettingsTab(
                                 fontSize = 11.5.sp
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Backup & In-Place Updates", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        "Consistent signing enabled (v1.1.2+) so future updates install without losing settings. Export backup JSON anytime before switching devices.",
+                        color = InkMuted,
+                        fontSize = 11.5.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val json = onExportBackup()
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("DivineVpn Backup", json))
+                            },
+                            border = BorderStroke(1.dp, BorderHairline),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Copy Backup", color = InkPrimary, fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val json = onExportBackup()
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, json)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(send, "Save DivineVpn Backup")) }
+                            },
+                            border = BorderStroke(1.dp, SignalBlue),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Share File/Text", color = SignalBlue, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            onRestoreBackup(text)
+                        },
+                        border = BorderStroke(1.dp, SignalEmerald),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Restore Backup from Clipboard", color = SignalEmerald, fontSize = 12.sp)
                     }
                 }
             }
