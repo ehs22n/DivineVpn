@@ -1,15 +1,14 @@
-# DivineVpn v1.1.4
+# DivineVpn v1.1.5
 
-## What's Fixed
-- **Fixed Android "Package Appears to Be Invalid" Install Error:**
-  - Switched signing certificate to **`SHA256withRSA`** and explicitly enabled **APK Signature Schemes v1 + v2 + v3** (`enableV1Signing`, `enableV2Signing`, `enableV3Signing`) so stock Android, MIUI/HyperOS, Samsung OneUI, and file managers all validate and install the package cleanly.
-  - Added **`DivineVpn-universal-release.apk`** (`isUniversalApk = true`) alongside ABI-specific APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`), eliminating `INSTALL_FAILED_NO_MATCHING_ABIS` errors if an incompatible ABI split was chosen.
-  - Disabled release resource path shortening (`android.enableResourceOptimizations=false`) for maximum Android PackageParser compatibility.
-  - *(Note: If you currently have an older debug/v1.1.2/v1.1.3 build installed, uninstall it once before installing v1.1.4; use Settings -> Copy Backup first if needed. Every version from v1.1.4+ installs directly in place.)*
-- **Includes All Recent Improvements:**
-  - Full-screen Android CameraX QR scanner + Phone-to-Phone QR share links (`v1.1.3`).
-  - Instant `dns-hosts` pre-resolution + TLS Fragmentation for maximum VPN stability (`v1.1.1`).
-  - Hotspot & LAN VPN Share (`SQLite`), Remove Failed servers, Backup & Restore (`v1.1.2`).
+## What's New
+- **New DivineVpn Visual Brand & Clean Transparent Logo:**
+  - Cropped and normalized the new DivineVpn logo to crisp 1:1 dimensions with completely transparent edges (white background and outer drop shadow removed).
+  - Updated **Android Adaptive & Legacy Launcher Icons** across all screen densities (`mdpi` through `xxxhdpi`) with matching dark-slate gradient framing so every launcher shape renders seamlessly.
+  - Updated **Android VPN Service Notification** & **Quick Settings Tile** with a custom monochrome status-bar silhouette (`ic_stat_divine`) and full-color notification card large icon (`ic_notif_logo`).
+  - Updated **Android & Desktop Splash Screens, Header Identity Bars, Windows `.exe` Application Icon, Window Icons, and System Tray Icon** (`divine-logo.png` / `divine-logo.ico`).
+- **Seamless In-Place Updates & Full Feature Set:**
+  - Signed with persistent `SHA256withRSA` release key (`v1+v2+v3` schemes) for in-place upgrades over `v1.1.4` without losing saved servers or SQLite settings.
+  - Includes CameraX QR scanner, QR share links, `dns-hosts` + TLS Fragmentation, Hotspot/LAN VPN Share (`SQLite`), and Server Cleanup tools.
 
 ## Assets Included
 - **Android Universal (Recommended if unsure):** `DivineVpn-universal-release.apk`

@@ -35,7 +35,9 @@ public partial class App : Application
                 new DesktopProcessDiscovery(),
                 deferInitialLoad: true);
 
+            var appIcon = LoadAppIcon();
             var splash = new SplashWindow();
+            if (appIcon != null) splash.Icon = appIcon;
             splash.SetVersion(engine.CurrentVersion);
             desktop.MainWindow = splash;
             splash.Show();
@@ -45,6 +47,7 @@ public partial class App : Application
 
             _vm = new MainViewModel(engine);
             _mainWindow = new MainWindow { DataContext = _vm };
+            if (appIcon != null) _mainWindow.Icon = appIcon;
             desktop.MainWindow = _mainWindow;
             desktop.Exit += (_, _) => _vm?.Dispose();
 
@@ -82,6 +85,7 @@ public partial class App : Application
 
         var tray = new TrayIcon
         {
+            Icon = LoadAppIcon(),
             ToolTipText = "DivineVpn",
             Menu = menu,
             IsVisible = true
@@ -97,5 +101,18 @@ public partial class App : Application
         _mainWindow.Show();
         _mainWindow.WindowState = WindowState.Normal;
         _mainWindow.Activate();
+    }
+
+    private static Avalonia.Controls.WindowIcon? LoadAppIcon()
+    {
+        try
+        {
+            using var stream = Avalonia.Platform.AssetLoader.Open(new System.Uri("avares://DivineVpn/Assets/divine-logo.png"));
+            return new Avalonia.Controls.WindowIcon(stream);
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

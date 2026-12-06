@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -601,6 +603,10 @@ class DivineVpnService : VpnService() {
         mgr.notify(NOTIF_ID, buildNotification(text))
     }
 
+    private val notifLargeIcon: Bitmap by lazy {
+        BitmapFactory.decodeResource(resources, R.drawable.ic_notif_logo)
+    }
+
     private fun buildNotification(contentText: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
@@ -612,7 +618,9 @@ class DivineVpnService : VpnService() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn_tile)
+            .setSmallIcon(R.drawable.ic_stat_divine)
+            .setLargeIcon(notifLargeIcon)
+            .setColor(0xFF595C62.toInt())
             .setContentTitle("DivineVpn")
             .setContentText(contentText)
             .setContentIntent(openIntent)

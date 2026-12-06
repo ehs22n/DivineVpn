@@ -16,11 +16,17 @@ if (Test-Path $CoreSrc) {
     Copy-Item $CoreSrc (Join-Path $CoreDst "sing-box") -Force
 }
 
+$IconSrc = Join-Path $Root "desktop\DivineVpn.Desktop\Assets\divine-logo.png"
+if (Test-Path $IconSrc) {
+    Copy-Item $IconSrc (Join-Path $Out "divine-logo.png") -Force
+}
+
 $DesktopEntry = @"
 [Desktop Entry]
 Name=DivineVpn
 Comment=Universal Cross-Platform VPN Client (VLESS, Reality, VMess, Trojan, Hysteria2, WireGuard)
 Exec=/opt/DivineVpn/DivineVpn
+Icon=/opt/DivineVpn/divine-logo.png
 Terminal=false
 Type=Application
 Categories=Network;Security;

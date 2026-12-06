@@ -20,9 +20,7 @@
         <!-- Product Identity -->
         <StackPanel DockPanel.Dock="Top" Spacing="16" Margin="4,0,4,22">
           <StackPanel Orientation="Horizontal" Spacing="10">
-            <Border Width="34" Height="34" CornerRadius="9" Background="#0F172A">
-              <PathIcon Data="{StaticResource IconShield}" Foreground="#FFFFFF" Width="17" Height="17"/>
-            </Border>
+            <Image Source="avares://DivineVpn/Assets/divine-logo.png" Width="34" Height="34" RenderOptions.BitmapInterpolationMode="HighQuality"/>
             <StackPanel VerticalAlignment="Center" Spacing="1">
               <TextBlock Text="DivineVpn" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
               <TextBlock Text="{Binding CurrentVersionDisplay}" FontSize="11" FontFamily="Consolas,Monospace" Foreground="#64748B"/>

@@ -105,12 +105,14 @@ jobs:
             -o dist/linux
           mkdir -p dist/linux/core
           cp core-bin/linux-x64/sing-box dist/linux/core/sing-box
+          cp desktop/DivineVpn.Desktop/Assets/divine-logo.png dist/linux/divine-logo.png
           chmod +x dist/linux/DivineVpn dist/linux/core/sing-box
           cat << 'EOF' > dist/linux/DivineVpn.desktop
           [Desktop Entry]
           Name=DivineVpn
           Comment=Universal Cross-Platform VPN Client
           Exec=/opt/divinevpn/DivineVpn
+          Icon=/opt/divinevpn/divine-logo.png
           Terminal=false
           Type=Application
           Categories=Network;Security;

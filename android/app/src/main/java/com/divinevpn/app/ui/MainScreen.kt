@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.divinevpn.app.R
 import com.divinevpn.app.data.InstalledAppInfo
 import com.divinevpn.app.engine.VpnEngineController
 import com.divinevpn.app.model.*
@@ -201,15 +203,11 @@ fun MainScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(InkPrimary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.divine_logo),
+                        contentDescription = "DivineVpn Logo",
+                        modifier = Modifier.size(34.dp)
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("DivineVpn", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
@@ -1728,15 +1726,11 @@ private fun SplashScreenView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(InkPrimary),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
+            Image(
+                painter = painterResource(id = R.drawable.divine_logo),
+                contentDescription = "DivineVpn Logo",
+                modifier = Modifier.size(84.dp)
+            )
             Spacer(Modifier.height(18.dp))
             Text("DivineVpn", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             Spacer(Modifier.height(4.dp))

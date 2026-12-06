@@ -9,8 +9,9 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AssemblyName>DivineVpn</AssemblyName>
     <RootNamespace>DivineVpn.Desktop</RootNamespace>
-    <Version>1.1.4</Version>
-    <InformationalVersion>1.1.4</InformationalVersion>
+    <Version>1.1.5</Version>
+    <InformationalVersion>1.1.5</InformationalVersion>
+    <ApplicationIcon>Assets\divine-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

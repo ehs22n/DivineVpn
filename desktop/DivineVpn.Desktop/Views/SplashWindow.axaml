@@ -14,9 +14,7 @@
     <Grid RowDefinitions="*,Auto" Margin="28,26">
 
       <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14">
-        <Border Width="58" Height="58" CornerRadius="14" Background="#0F172A" HorizontalAlignment="Center">
-          <PathIcon Data="{StaticResource IconShield}" Foreground="#FFFFFF" Width="28" Height="28"/>
-        </Border>
+        <Image Source="avares://DivineVpn/Assets/divine-logo.png" Width="68" Height="68" HorizontalAlignment="Center" RenderOptions.BitmapInterpolationMode="HighQuality"/>
         <StackPanel Spacing="4" HorizontalAlignment="Center">
           <TextBlock Text="DivineVpn" FontSize="22" FontWeight="Bold" Foreground="#0F172A" HorizontalAlignment="Center"/>
           <TextBlock Name="VersionText" Text="v1.0.0 · sing-box 1.14.7" FontSize="12"
