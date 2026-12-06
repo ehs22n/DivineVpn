@@ -1,9 +1,13 @@
 package com.divinevpn.app.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -11,6 +15,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -19,6 +25,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
@@ -31,18 +38,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.divinevpn.app.parser.QrCodeCodec
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findLifecycleOwner()
+    else -> null
+}
 
 @Composable
 fun QrScannerDialog(
@@ -50,16 +63,34 @@ fun QrScannerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
+    val lifecycleOwner = remember(context, hostView) {
+        hostView.findViewTreeLifecycleOwner() ?: context.findLifecycleOwner()
+    }
+    val activityContext = remember(lifecycleOwner, context) {
+        (lifecycleOwner as? Context) ?: context
+    }
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var useFrontCamera by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     val delivered = remember { AtomicBoolean(false) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    val previewView = remember(activityContext) {
+        PreviewView(activityContext).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    BackHandler(onBack = onDismiss)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -71,9 +102,7 @@ fun QrScannerDialog(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
-        if (!granted) {
-            scanError = "Camera permission is needed to scan QR codes, or pick a QR screenshot from Gallery."
-        }
+        scanError = if (granted) null else "Camera permission denied. Tap Allow Camera or pick a QR image from gallery."
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
@@ -96,160 +125,208 @@ fun QrScannerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = Color(0xFFFFFFFF),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.QrCodeScanner, null, tint = Color(0xFF0284C7), modifier = Modifier.size(20.dp))
-                        Column {
-                            Text("Scan Config QR Code", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                            Text("Point camera at a DivineVpn or V2Ray QR code", color = Color(0xFF64748B), fontSize = 11.5.sp)
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, "Close", tint = Color(0xFF475569))
-                    }
+    DisposableEffect(hasCameraPermission, useFrontCamera, lifecycleOwner) {
+        if (!hasCameraPermission) {
+            return@DisposableEffect onDispose { }
+        }
+        if (lifecycleOwner == null) {
+            scanError = "Unable to attach camera to screen lifecycle. Use Pick Image below."
+            return@DisposableEffect onDispose { }
+        }
+
+        var disposed = false
+        var boundProvider: ProcessCameraProvider? = null
+        val mainExecutor = ContextCompat.getMainExecutor(activityContext)
+        val providerFuture = ProcessCameraProvider.getInstance(activityContext)
+
+        providerFuture.addListener({
+            if (disposed) return@addListener
+            try {
+                val provider = providerFuture.get()
+                boundProvider = provider
+
+                val hasBack = runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false)
+                val hasFront = runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+                val selector = when {
+                    !useFrontCamera && hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+                    useFrontCamera && hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+                    hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> throw IllegalStateException("No usable camera found on this device.")
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(310.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0F172A)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (hasCameraPermission) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                val previewView = PreviewView(ctx).apply {
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build().also { analyzer ->
+                        analyzer.setAnalyzer(analysisExecutor) { image ->
+                            analyzeQrFrame(image) { text ->
+                                if (delivered.compareAndSet(false, true)) {
+                                    mainExecutor.execute { onScanned(text) }
                                 }
-                                val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                                providerFuture.addListener({
-                                    val provider = providerFuture.get()
-                                    val preview = Preview.Builder().build().also {
-                                        it.surfaceProvider = previewView.surfaceProvider
-                                    }
-                                    val analysis = ImageAnalysis.Builder()
-                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                        .build().also { analyzer ->
-                                            analyzer.setAnalyzer(analysisExecutor) { image ->
-                                                analyzeQrFrame(image) { text ->
-                                                    if (delivered.compareAndSet(false, true)) {
-                                                        ContextCompat.getMainExecutor(ctx).execute {
-                                                            onScanned(text)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    runCatching {
-                                        provider.unbindAll()
-                                        val cam = provider.bindToLifecycle(
-                                            ctx as LifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            analysis
-                                        )
-                                        cameraRef = cam
-                                    }.onFailure { err ->
-                                        scanError = "Camera unavailable: ${err.message}"
-                                    }
-                                }, ContextCompat.getMainExecutor(ctx))
-                                previewView
-                            }
-                        )
-
-                        // Crisp reticle guide
-                        Box(
-                            modifier = Modifier
-                                .size(200.dp)
-                                .border(2.dp, Color(0xCCFFFFFF), RoundedCornerShape(16.dp))
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.QrCodeScanner, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(40.dp))
-                            Text(
-                                "Camera access is required to scan live QR codes.",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                                Text("Grant Camera Permission")
                             }
                         }
                     }
-                }
 
-                scanError?.let { err ->
-                    Surface(
-                        color = Color(0xFFFEF2F2),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, Color(0xFFFECACA))
+                provider.unbindAll()
+                cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                scanError = null
+            } catch (t: Throwable) {
+                scanError = "Camera error: ${t.localizedMessage ?: t.javaClass.simpleName}. You can still pick a QR image."
+            }
+        }, mainExecutor)
+
+        onDispose {
+            disposed = true
+            torchEnabled = false
+            cameraRef = null
+            runCatching { boundProvider?.unbindAll() }
+        }
+    }
+
+    // Full-screen overlay avoids Dialog SurfaceView/ContextThemeWrapper camera crashes on Android OEMs
+    Surface(
+        color = Color(0xFF0F172A),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.QrCodeScanner, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(22.dp))
+                    Column {
+                        Text("Scan Config QR Code", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Point camera at another DivineVpn QR code", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, "Close", tint = Color.White)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (hasCameraPermission) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { previewView }
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(230.dp)
+                            .border(2.5.dp, Color(0xE6FFFFFF), RoundedCornerShape(18.dp))
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Icon(Icons.Default.QrCodeScanner, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(44.dp))
                         Text(
-                            err,
-                            color = Color(0xFFDC2626),
-                            fontSize = 12.sp,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp)
+                            "Camera permission is required to scan live QR codes.",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            textAlign = TextAlign.Center
                         )
+                        Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                            Text("Allow Camera")
+                        }
                     }
                 }
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            val next = !torchEnabled
-                            torchEnabled = next
-                            cameraRef?.cameraControl?.enableTorch(next)
-                        },
-                        enabled = hasCameraPermission && cameraRef?.cameraInfo?.hasFlashUnit() == true,
-                        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                        shape = RoundedCornerShape(9.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            if (torchEnabled) Icons.Default.FlashlightOff else Icons.Default.FlashlightOn,
-                            null,
-                            tint = Color(0xFF0F172A),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (torchEnabled) "Flash Off" else "Flash", color = Color(0xFF0F172A), fontSize = 12.5.sp)
-                    }
+            scanError?.let { err ->
+                Surface(
+                    color = Color(0xFFFEF2F2),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFECACA))
+                ) {
+                    Text(
+                        err,
+                        color = Color(0xFFDC2626),
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
-                    Button(
-                        onClick = { galleryLauncher.launch("image/*") },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
-                        shape = RoundedCornerShape(9.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick Image", fontSize = 12.5.sp)
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        val next = !torchEnabled
+                        torchEnabled = next
+                        runCatching { cameraRef?.cameraControl?.enableTorch(next) }
+                    },
+                    enabled = hasCameraPermission && cameraRef?.cameraInfo?.hasFlashUnit() == true,
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        if (torchEnabled) Icons.Default.FlashlightOff else Icons.Default.FlashlightOn,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (torchEnabled) "Off" else "Flash", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        torchEnabled = false
+                        useFrontCamera = !useFrontCamera
+                    },
+                    enabled = hasCameraPermission,
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Cameraswitch, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Flip", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                }
+
+                Button(
+                    onClick = { galleryLauncher.launch("image/*") },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1.25f)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Pick Image", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -277,7 +354,7 @@ private fun analyzeQrFrame(image: ImageProxy, onFound: (String) -> Unit) {
     }
 }
 
-private fun decodeQrFromUri(context: android.content.Context, uri: Uri): String? {
+private fun decodeQrFromUri(context: Context, uri: Uri): String? {
     return runCatching {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
