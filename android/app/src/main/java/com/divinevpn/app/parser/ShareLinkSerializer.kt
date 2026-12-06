@@ -20,10 +20,55 @@ object ShareLinkSerializer {
             ProxyProtocol.HYSTERIA2 -> buildHysteria2(p)
             ProxyProtocol.TUIC -> buildTuic(p)
             ProxyProtocol.WIREGUARD -> buildWireGuard(p)
+            ProxyProtocol.OPENCONNECT -> buildOpenConnect(p)
+            ProxyProtocol.SSH -> buildSsh(p)
+            ProxyProtocol.ANYTLS -> buildAnyTls(p)
+            ProxyProtocol.SHADOWTLS -> buildShadowTls(p)
+            ProxyProtocol.TAILSCALE -> buildTailscale(p)
             ProxyProtocol.SOCKS -> buildSimpleProxy("socks5", p)
             ProxyProtocol.HTTP -> buildSimpleProxy("http", p)
             ProxyProtocol.RAW_JSON -> p.rawOutboundJson?.takeIf { it.isNotBlank() } ?: p.endpointDisplay
         }
+    }
+
+    private fun buildOpenConnect(p: ServerProfile): String {
+        val q = linkedMapOf<String, String>()
+        p.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+        if (p.allowInsecure) q["insecure"] = "1"
+        val auth = if (!p.username.isNullOrBlank()) "${enc(p.username)}:${enc(p.password.orEmpty())}" else enc(p.password.orEmpty())
+        return "openconnect://$auth@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
+    }
+
+    private fun buildSsh(p: ServerProfile): String {
+        val q = linkedMapOf<String, String>()
+        p.sshPrivateKey?.takeIf { it.isNotBlank() }?.let { q["pk"] = it }
+        val auth = "${enc(p.username ?: "root")}:${enc(p.password.orEmpty())}"
+        return "ssh://$auth@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
+    }
+
+    private fun buildAnyTls(p: ServerProfile): String {
+        val q = linkedMapOf<String, String>()
+        p.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+        p.alpn?.takeIf { it.isNotBlank() }?.let { q["alpn"] = it }
+        p.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
+        if (p.allowInsecure) q["insecure"] = "1"
+        return "anytls://${enc(p.password.orEmpty())}@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
+    }
+
+    private fun buildShadowTls(p: ServerProfile): String {
+        val q = linkedMapOf<String, String>()
+        q["version"] = (if (p.shadowTlsVersion in 1..3) p.shadowTlsVersion else 3).toString()
+        p.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+        p.alpn?.takeIf { it.isNotBlank() }?.let { q["alpn"] = it }
+        p.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
+        if (p.allowInsecure) q["insecure"] = "1"
+        return "shadowtls://${enc(p.password.orEmpty())}@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
+    }
+
+    private fun buildTailscale(p: ServerProfile): String {
+        val auth = enc(p.tailscaleAuthKey ?: p.password.orEmpty())
+        val host = p.server.ifBlank { "tailscale" }
+        return "tailscale://$auth@${hostFmt(host)}:${p.port}#${enc(p.name)}"
     }
 
     private fun buildVless(p: ServerProfile): String {

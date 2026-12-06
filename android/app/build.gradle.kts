@@ -12,8 +12,8 @@ android {
         applicationId = "com.divinevpn.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10106
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.6"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 10107
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.1.7"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

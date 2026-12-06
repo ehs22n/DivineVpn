@@ -153,10 +153,14 @@ object SingBoxConfigGenerator {
             .filter { it.id != profile.id && it.protocol != ProxyProtocol.WIREGUARD }
             .take(15)
 
-        if (profile.protocol == ProxyProtocol.WIREGUARD) {
-            root.put("endpoints", JSONArray().apply {
-                put(buildWireGuardEndpoint(profile))
-            })
+        if (profile.protocol.isEndpointProtocol()) {
+            val ep = when (profile.protocol) {
+                ProxyProtocol.WIREGUARD -> buildWireGuardEndpoint(profile)
+                ProxyProtocol.OPENCONNECT -> buildOpenConnectEndpoint(profile)
+                ProxyProtocol.TAILSCALE -> buildTailscaleEndpoint(profile)
+                else -> buildWireGuardEndpoint(profile)
+            }
+            root.put("endpoints", JSONArray().apply { put(ep) })
         } else if (settings.autoFailover && backups.isNotEmpty()) {
             val tags = mutableListOf("node-primary")
             outbounds.put(buildProxyOutbound(profile, "node-primary", preResolvedHosts))
@@ -215,6 +219,37 @@ object SingBoxConfigGenerator {
         })
 
         return root.toString(2)
+    }
+
+    private fun buildOpenConnectEndpoint(p: ServerProfile): JSONObject {
+        val port = if (p.port > 0) p.port else 443
+        return JSONObject().apply {
+            put("type", "openconnect")
+            put("tag", "proxy")
+            put("server", if (p.server.contains(":")) p.server else "${p.server}:$port")
+            put("username", p.username ?: "")
+            put("password", p.password ?: "")
+            val sni = p.sni?.takeIf { it.isNotBlank() } ?: p.server
+            if (sni.isNotBlank() || p.allowInsecure) {
+                put("tls", JSONObject().apply {
+                    if (sni.isNotBlank()) put("server_name", sni)
+                    if (p.allowInsecure) put("insecure", true)
+                })
+            }
+        }
+    }
+
+    private fun buildTailscaleEndpoint(p: ServerProfile): JSONObject {
+        val cleanHost = p.name.lowercase().replace(Regex("[^a-z0-9-]"), "-").trim('-').ifBlank { "divinevpn" }
+        return JSONObject().apply {
+            put("type", "tailscale")
+            put("tag", "proxy")
+            put("auth_key", p.tailscaleAuthKey ?: p.password ?: "")
+            put("hostname", cleanHost)
+            if (p.server.isNotBlank() && !p.server.equals("tailscale", true)) {
+                put("control_url", if (p.server.startsWith("http", true)) p.server else "https://${p.server}")
+            }
+        }
     }
 
     private fun buildWireGuardEndpoint(p: ServerProfile): JSONObject {
@@ -350,6 +385,33 @@ object SingBoxConfigGenerator {
                     if (!p.password.isNullOrBlank()) put("password", p.password)
                     attachDialStability(this, hasPreResolved)
                     attachTls(this, p, false)
+                }
+                ProxyProtocol.SSH -> {
+                    put("type", "ssh")
+                    put("server", p.server)
+                    put("server_port", if (p.port > 0) p.port else 22)
+                    put("user", p.username?.ifBlank { "root" } ?: "root")
+                    if (!p.password.isNullOrBlank()) put("password", p.password)
+                    if (!p.sshPrivateKey.isNullOrBlank()) put("private_key", p.sshPrivateKey)
+                    attachDialStability(this, hasPreResolved)
+                }
+                ProxyProtocol.ANYTLS -> {
+                    put("type", "anytls")
+                    put("server", p.server)
+                    put("server_port", if (p.port > 0) p.port else 443)
+                    put("password", p.password ?: "")
+                    put("connect_timeout", "8s")
+                    if (hasPreResolved) put("domain_resolver", "dns-hosts")
+                    attachTls(this, p, true)
+                }
+                ProxyProtocol.SHADOWTLS -> {
+                    put("type", "shadowtls")
+                    put("server", p.server)
+                    put("server_port", if (p.port > 0) p.port else 443)
+                    put("version", if (p.shadowTlsVersion in 1..3) p.shadowTlsVersion else 3)
+                    put("password", p.password ?: "")
+                    attachDialStability(this, hasPreResolved)
+                    attachTls(this, p, true)
                 }
                 else -> put("type", "direct")
             }

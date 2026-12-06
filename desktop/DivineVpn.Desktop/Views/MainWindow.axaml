@@ -652,6 +652,14 @@
                 <Separator Background="#F1F5F9" Height="1"/>
                 <Grid ColumnDefinitions="*,Auto">
                   <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="Kill Switch (Block on Unexpected Drop)" FontWeight="SemiBold" Foreground="#0F172A"/>
+                    <TextBlock Text="Prevent IP leaks by locking internet traffic if VPN drops unexpectedly until Disconnect" FontSize="12" Foreground="#64748B"/>
+                  </StackPanel>
+                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding KillSwitch}"/>
+                </Grid>
+                <Separator Background="#F1F5F9" Height="1"/>
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="2">
                     <TextBlock Text="Minimize to System Tray" FontWeight="SemiBold" Foreground="#0F172A"/>
                     <TextBlock Text="Keep tunnel running quietly in tray when closing the window" FontSize="12" Foreground="#64748B"/>
                   </StackPanel>

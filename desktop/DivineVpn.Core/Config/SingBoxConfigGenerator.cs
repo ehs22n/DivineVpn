@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using DivineVpn.Core.Models;
 
 namespace DivineVpn.Core.Config;
@@ -208,16 +209,20 @@ public static class SingBoxConfigGenerator
         // Endpoints & Outbounds
         var outbounds = new JsonArray();
         var backups = (failoverBackups ?? Enumerable.Empty<ServerProfile>())
-            .Where(b => b.Id != profile.Id && b.Protocol != ProxyProtocol.WireGuard)
+            .Where(b => b.Id != profile.Id && !b.Protocol.IsEndpointProtocol())
             .Take(15)
             .ToList();
 
-        if (profile.Protocol == ProxyProtocol.WireGuard)
+        if (profile.Protocol.IsEndpointProtocol())
         {
-            root["endpoints"] = new JsonArray
+            var ep = profile.Protocol switch
             {
-                BuildWireGuardEndpoint(profile, "proxy")
+                ProxyProtocol.WireGuard => BuildWireGuardEndpoint(profile, "proxy"),
+                ProxyProtocol.OpenConnect => BuildOpenConnectEndpoint(profile, "proxy"),
+                ProxyProtocol.Tailscale => BuildTailscaleEndpoint(profile, "proxy"),
+                _ => BuildWireGuardEndpoint(profile, "proxy")
             };
+            root["endpoints"] = new JsonArray { ep };
         }
         else if (settings.AutoFailover && backups.Count > 0)
         {
@@ -392,6 +397,41 @@ public static class SingBoxConfigGenerator
         };
     }
 
+    private static JsonObject BuildOpenConnectEndpoint(ServerProfile p, string tag)
+    {
+        var port = p.Port > 0 ? p.Port : 443;
+        var ep = new JsonObject
+        {
+            ["type"] = "openconnect",
+            ["tag"] = tag,
+            ["server"] = p.Server.Contains(':') ? p.Server : $"{p.Server}:{port}",
+            ["username"] = p.Username ?? string.Empty,
+            ["password"] = p.Password ?? string.Empty
+        };
+        var tls = new JsonObject();
+        var sni = !string.IsNullOrWhiteSpace(p.Sni) ? p.Sni : p.Server;
+        if (!string.IsNullOrWhiteSpace(sni)) tls["server_name"] = sni;
+        if (p.AllowInsecure) tls["insecure"] = true;
+        if (tls.Count > 0) ep["tls"] = tls;
+        return ep;
+    }
+
+    private static JsonObject BuildTailscaleEndpoint(ServerProfile p, string tag)
+    {
+        var ep = new JsonObject
+        {
+            ["type"] = "tailscale",
+            ["tag"] = tag,
+            ["auth_key"] = p.TailscaleAuthKey ?? p.Password ?? string.Empty,
+            ["hostname"] = string.IsNullOrWhiteSpace(p.Name) ? "divinevpn" : Regex.Replace(p.Name.ToLowerInvariant(), @"[^a-z0-9\-]", "-").Trim('-') is { Length: > 0 } h ? h : "divinevpn"
+        };
+        if (!string.IsNullOrWhiteSpace(p.Server) && !string.Equals(p.Server, "tailscale", StringComparison.OrdinalIgnoreCase))
+        {
+            ep["control_url"] = p.Server.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? p.Server : $"https://{p.Server}";
+        }
+        return ep;
+    }
+
     private static JsonObject BuildProxyOutbound(
         ServerProfile p,
         string tag,
@@ -520,6 +560,39 @@ public static class SingBoxConfigGenerator
                 if (!string.IsNullOrWhiteSpace(p.Password)) ob["password"] = p.Password;
                 AttachDialStability(ob, hasPreResolved);
                 AttachTls(ob, p);
+                break;
+
+            case ProxyProtocol.Ssh:
+                ob["type"] = "ssh";
+                ob["tag"] = tag;
+                ob["server"] = p.Server;
+                ob["server_port"] = p.Port > 0 ? p.Port : 22;
+                ob["user"] = string.IsNullOrWhiteSpace(p.Username) ? "root" : p.Username;
+                if (!string.IsNullOrWhiteSpace(p.Password)) ob["password"] = p.Password;
+                if (!string.IsNullOrWhiteSpace(p.SshPrivateKey)) ob["private_key"] = p.SshPrivateKey;
+                AttachDialStability(ob, hasPreResolved);
+                break;
+
+            case ProxyProtocol.AnyTls:
+                ob["type"] = "anytls";
+                ob["tag"] = tag;
+                ob["server"] = p.Server;
+                ob["server_port"] = p.Port > 0 ? p.Port : 443;
+                ob["password"] = p.Password ?? string.Empty;
+                ob["connect_timeout"] = "8s";
+                if (hasPreResolved) ob["domain_resolver"] = "dns-direct";
+                AttachTls(ob, p, forceTls: true);
+                break;
+
+            case ProxyProtocol.ShadowTls:
+                ob["type"] = "shadowtls";
+                ob["tag"] = tag;
+                ob["server"] = p.Server;
+                ob["server_port"] = p.Port > 0 ? p.Port : 443;
+                ob["version"] = p.ShadowTlsVersion is >= 1 and <= 3 ? p.ShadowTlsVersion : 3;
+                ob["password"] = p.Password ?? string.Empty;
+                AttachDialStability(ob, hasPreResolved);
+                AttachTls(ob, p, forceTls: true);
                 break;
 
             default:

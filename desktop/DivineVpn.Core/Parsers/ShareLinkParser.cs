@@ -88,6 +88,11 @@ public static class ShareLinkParser
                 _ when lower.StartsWith("hy2://") || lower.StartsWith("hysteria2://") => ParseHysteria2(line),
                 _ when lower.StartsWith("tuic://") => ParseTuic(line),
                 _ when lower.StartsWith("wg://") || lower.StartsWith("wireguard://") => ParseWireGuardUri(line),
+                _ when lower.StartsWith("openconnect://") || lower.StartsWith("anyconnect://") => ParseOpenConnectUri(line),
+                _ when lower.StartsWith("ssh://") => ParseSshUri(line),
+                _ when lower.StartsWith("anytls://") => ParseAnyTlsUri(line),
+                _ when lower.StartsWith("shadowtls://") => ParseShadowTlsUri(line),
+                _ when lower.StartsWith("tailscale://") => ParseTailscaleUri(line),
                 _ when lower.StartsWith("socks://") || lower.StartsWith("socks5://") => ParseSocksOrHttp(line, ProxyProtocol.Socks),
                 _ when lower.StartsWith("http://") || lower.StartsWith("https://") => ParseSocksOrHttp(line, ProxyProtocol.Http),
                 _ => null
@@ -474,6 +479,115 @@ public static class ShareLinkParser
         };
     }
 
+    private static ServerProfile? ParseOpenConnectUri(string raw)
+    {
+        var (userInfo, host, port, query, fragment) = SplitUriParts(raw);
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        var effectivePort = port > 0 ? port : 443;
+        var (user, pass) = SplitUserPass(userInfo);
+        return new ServerProfile
+        {
+            Name = string.IsNullOrWhiteSpace(fragment) ? $"OpenConnect {host}:{effectivePort}" : fragment,
+            Protocol = ProxyProtocol.OpenConnect,
+            Server = host,
+            Port = effectivePort,
+            Username = user,
+            Password = pass,
+            Security = "tls",
+            Sni = NullIfEmpty(GetQuery(query, "sni", host)),
+            AllowInsecure = IsTrue(GetQuery(query, "insecure", GetQuery(query, "allowInsecure")))
+        };
+    }
+
+    private static ServerProfile? ParseSshUri(string raw)
+    {
+        var (userInfo, host, port, query, fragment) = SplitUriParts(raw);
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        var effectivePort = port > 0 ? port : 22;
+        var (user, pass) = SplitUserPass(userInfo);
+        return new ServerProfile
+        {
+            Name = string.IsNullOrWhiteSpace(fragment) ? $"SSH {host}:{effectivePort}" : fragment,
+            Protocol = ProxyProtocol.Ssh,
+            Server = host,
+            Port = effectivePort,
+            Username = string.IsNullOrWhiteSpace(user) ? "root" : user,
+            Password = pass,
+            SshPrivateKey = NullIfEmpty(GetQuery(query, "pk", GetQuery(query, "private_key")))
+        };
+    }
+
+    private static ServerProfile? ParseAnyTlsUri(string raw)
+    {
+        var (userInfo, host, port, query, fragment) = SplitUriParts(raw);
+        if (string.IsNullOrWhiteSpace(host) || port <= 0) return null;
+        return new ServerProfile
+        {
+            Name = string.IsNullOrWhiteSpace(fragment) ? $"AnyTLS {host}:{port}" : fragment,
+            Protocol = ProxyProtocol.AnyTls,
+            Server = host,
+            Port = port,
+            Password = Uri.UnescapeDataString(userInfo),
+            Security = "tls",
+            Sni = NullIfEmpty(GetQuery(query, "sni", GetQuery(query, "peer", host))),
+            Alpn = NullIfEmpty(GetQuery(query, "alpn")),
+            Fingerprint = NullIfEmpty(GetQuery(query, "fp")),
+            AllowInsecure = IsTrue(GetQuery(query, "insecure", GetQuery(query, "allowInsecure")))
+        };
+    }
+
+    private static ServerProfile? ParseShadowTlsUri(string raw)
+    {
+        var (userInfo, host, port, query, fragment) = SplitUriParts(raw);
+        if (string.IsNullOrWhiteSpace(host) || port <= 0) return null;
+        var ver = int.TryParse(GetQuery(query, "version", GetQuery(query, "v", "3")), out var v) ? v : 3;
+        return new ServerProfile
+        {
+            Name = string.IsNullOrWhiteSpace(fragment) ? $"ShadowTLS {host}:{port}" : fragment,
+            Protocol = ProxyProtocol.ShadowTls,
+            Server = host,
+            Port = port,
+            Password = Uri.UnescapeDataString(userInfo),
+            ShadowTlsVersion = ver is >= 1 and <= 3 ? ver : 3,
+            Security = "tls",
+            Sni = NullIfEmpty(GetQuery(query, "sni", GetQuery(query, "peer", host))),
+            Alpn = NullIfEmpty(GetQuery(query, "alpn")),
+            Fingerprint = NullIfEmpty(GetQuery(query, "fp")),
+            AllowInsecure = IsTrue(GetQuery(query, "insecure", GetQuery(query, "allowInsecure")))
+        };
+    }
+
+    private static ServerProfile? ParseTailscaleUri(string raw)
+    {
+        var (userInfo, host, port, query, fragment) = SplitUriParts(raw);
+        var authKey = !string.IsNullOrWhiteSpace(userInfo)
+            ? Uri.UnescapeDataString(userInfo)
+            : GetQuery(query, "auth_key", GetQuery(query, "authkey"));
+        if (string.IsNullOrWhiteSpace(authKey)) return null;
+        var effectiveHost = string.IsNullOrWhiteSpace(host) ? "tailscale" : host;
+        return new ServerProfile
+        {
+            Name = string.IsNullOrWhiteSpace(fragment) ? $"Tailscale ({effectiveHost})" : fragment,
+            Protocol = ProxyProtocol.Tailscale,
+            Server = effectiveHost,
+            Port = port > 0 ? port : 443,
+            TailscaleAuthKey = authKey,
+            Password = authKey
+        };
+    }
+
+    private static (string? user, string? pass) SplitUserPass(string userInfo)
+    {
+        if (string.IsNullOrWhiteSpace(userInfo)) return (null, null);
+        var decoded = userInfo.Contains(':') ? userInfo : (TryDecodeBase64(userInfo) ?? userInfo);
+        var idx = decoded.IndexOf(':');
+        if (idx >= 0)
+        {
+            return (Uri.UnescapeDataString(decoded[..idx]), Uri.UnescapeDataString(decoded[(idx + 1)..]));
+        }
+        return (Uri.UnescapeDataString(decoded), null);
+    }
+
     private static List<ServerProfile> TryParseJsonConfig(string json, string? subscriptionId)
     {
         var list = new List<ServerProfile>();
@@ -666,6 +780,11 @@ public static class ShareLinkParser
         "hysteria2" => ProxyProtocol.Hysteria2,
         "tuic" => ProxyProtocol.Tuic,
         "wireguard" => ProxyProtocol.WireGuard,
+        "openconnect" => ProxyProtocol.OpenConnect,
+        "ssh" => ProxyProtocol.Ssh,
+        "anytls" => ProxyProtocol.AnyTls,
+        "shadowtls" => ProxyProtocol.ShadowTls,
+        "tailscale" => ProxyProtocol.Tailscale,
         "socks" => ProxyProtocol.Socks,
         "http" => ProxyProtocol.Http,
         _ => ProxyProtocol.RawJson

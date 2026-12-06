@@ -33,7 +33,8 @@ public partial class App : Application
                 new DesktopCoreProcessRunner(storage),
                 new DesktopNetworkChangeSource(),
                 new DesktopProcessDiscovery(),
-                deferInitialLoad: true);
+                deferInitialLoad: true,
+                killSwitchAdapter: new DesktopKillSwitchAdapter(storage));
 
             var appIcon = LoadAppIcon();
             var splash = new SplashWindow();

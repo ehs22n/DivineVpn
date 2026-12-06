@@ -121,11 +121,12 @@ class DivineVpnService : VpnService() {
     }
 
     private suspend fun startTunnelLocked(isReconnect: Boolean, repo: AppRepository) {
-        teardownActiveProcessesOnly()
+        val settings = repo.loadSettings()
+        val keepTunForKillSwitch = isReconnect && settings.killSwitch && tunInterface != null
+        teardownActiveProcessesOnly(keepTunForKillSwitch = keepTunForKillSwitch)
         VpnRuntimeState.setError(null)
         VpnRuntimeState.setStatus(if (isReconnect) VpnStatus.RECONNECTING else VpnStatus.CONNECTING)
 
-        val settings = repo.loadSettings()
         val profiles = repo.loadProfiles()
         val profile = profiles.firstOrNull { it.id == settings.selectedProfileId } ?: profiles.firstOrNull()
         if (profile == null) {
@@ -197,8 +198,12 @@ class DivineVpnService : VpnService() {
                 }
             }
 
+            val previousTun = tunInterface
             val pfd = builder.establish() ?: throw IllegalStateException("VPN permission not granted.")
             tunInterface = pfd
+            if (previousTun != null && previousTun !== pfd) {
+                runCatching { previousTun.close() }
+            }
 
             // Bind VPN to active underlying non-VPN network when available
             bindActivePhysicalNetwork()
@@ -235,11 +240,19 @@ class DivineVpnService : VpnService() {
                 updateNotification("Connected: ${profile.name}")
             }
 
-            startWatchdogAndMonitoring(settings.clashApiPort, settings.autoReconnect, settings.autoFailover, profile.id)
+            startWatchdogAndMonitoring(
+                clashPort = settings.clashApiPort,
+                autoReconnect = settings.autoReconnect,
+                autoFailover = settings.autoFailover,
+                killSwitch = settings.killSwitch,
+                activeProfileId = profile.id
+            )
         } catch (e: Exception) {
             VpnRuntimeState.appendLog("[ERROR] ${e.message}")
             if (!userRequestedStop && settings.autoReconnect && reconnectCount < 6) {
                 scheduleAutoReconnect("Startup error: ${e.message}")
+            } else if (!userRequestedStop && settings.killSwitch) {
+                engageKillSwitchHoldLocked("Startup failed: ${e.message}")
             } else {
                 VpnRuntimeState.setError(e.message)
                 stopTunnelLocked()
@@ -248,7 +261,13 @@ class DivineVpnService : VpnService() {
         }
     }
 
-    private fun startWatchdogAndMonitoring(clashPort: Int, autoReconnect: Boolean, autoFailover: Boolean, activeProfileId: String) {
+    private fun startWatchdogAndMonitoring(
+        clashPort: Int,
+        autoReconnect: Boolean,
+        autoFailover: Boolean,
+        killSwitch: Boolean,
+        activeProfileId: String
+    ) {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             var prevTx = 0L
@@ -279,6 +298,10 @@ class DivineVpnService : VpnService() {
                     VpnRuntimeState.appendLog("[WATCHDOG] sing-box process stopped unexpectedly.")
                     if (autoReconnect) {
                         scheduleAutoReconnect("Core exited unexpectedly")
+                    } else if (killSwitch) {
+                        lifecycleMutex.withLock {
+                            engageKillSwitchHoldLocked("Core exited unexpectedly")
+                        }
                     } else {
                         lifecycleMutex.withLock { stopTunnelLocked() }
                         stopSelf()
@@ -532,7 +555,17 @@ class DivineVpnService : VpnService() {
         }
     }
 
-    private fun teardownActiveProcessesOnly() {
+    private fun engageKillSwitchHoldLocked(reason: String) {
+        teardownActiveProcessesOnly(keepTunForKillSwitch = true)
+        VpnRuntimeState.setTraffic(0L, 0L, 0L, 0L)
+        VpnRuntimeState.setDelay(null)
+        VpnRuntimeState.setStatus(VpnStatus.RECONNECTING)
+        VpnRuntimeState.setError("Kill Switch active ($reason) — internet blocked. Tap Disconnect to restore.")
+        VpnRuntimeState.appendLog("[KILL SWITCH] Internet blocked ($reason). Waiting for explicit Disconnect.")
+        updateNotification("Kill Switch Active — Internet blocked")
+    }
+
+    private fun teardownActiveProcessesOnly(keepTunForKillSwitch: Boolean = false) {
         monitorJob?.cancel()
         monitorJob = null
         runCatching {
@@ -540,8 +573,10 @@ class DivineVpnService : VpnService() {
         }
         runCatching { singBoxProcess?.destroy() }
         singBoxProcess = null
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        if (!keepTunForKillSwitch) {
+            runCatching { tunInterface?.close() }
+            tunInterface = null
+        }
     }
 
     private fun stopTunnelLocked() {
@@ -575,7 +610,7 @@ class DivineVpnService : VpnService() {
     ): List<com.divinevpn.app.model.ServerProfile> {
         if (!enabled) return emptyList()
         val candidates = all
-            .filter { it.id != primary.id && it.protocol != ProxyProtocol.WIREGUARD }
+            .filter { it.id != primary.id && !it.protocol.isEndpointProtocol() }
             .sortedBy { val ms = it.latencyMs ?: -1; if (ms > 0) ms else if (it.latencyMs == null) Int.MAX_VALUE - 1 else Int.MAX_VALUE }
         val picked = mutableListOf<com.divinevpn.app.model.ServerProfile>()
         for (group in candidates.groupBy { it.protocolBadge to it.port }.values) {

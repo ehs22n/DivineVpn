@@ -407,7 +407,7 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
         catch { }
     }
 
-    private static bool IsWindowsAdministrator()
+    internal static bool IsWindowsAdministrator()
     {
         if (!OperatingSystem.IsWindows()) return false;
         using var id = WindowsIdentity.GetCurrent();
@@ -478,5 +478,124 @@ public sealed class DesktopProcessDiscovery : IProcessDiscoveryService
         return seen.Values
             .OrderBy(a => a.ProcessName, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+}
+
+public sealed class DesktopKillSwitchAdapter : IKillSwitchAdapter
+{
+    private const string WinRulePrefix = "DivineVpn_KillSwitch_";
+    private const string LinuxChain = "DIVINEVPN_KS";
+    private readonly string _lockFilePath;
+
+    public bool IsArmed { get; private set; }
+
+    public DesktopKillSwitchAdapter(StorageService storage)
+    {
+        _lockFilePath = Path.Combine(storage.DataDirectory, "killswitch-active.lock");
+    }
+
+    public void RecoverOrphanedLock()
+    {
+        if (File.Exists(_lockFilePath))
+        {
+            Disarm();
+        }
+    }
+
+    public void Arm(string? allowedServerIp, bool tunMode)
+    {
+        IsArmed = true;
+        try { File.WriteAllText(_lockFilePath, $"{DateTime.UtcNow:O}|{allowedServerIp ?? ""}"); } catch { }
+
+        if (!tunMode) return;
+
+        if (OperatingSystem.IsWindows() && DesktopCoreProcessRunner.IsWindowsAdministrator())
+        {
+            ArmWindowsFirewall(allowedServerIp);
+        }
+        else if (OperatingSystem.IsLinux() && Environment.UserName == "root")
+        {
+            ArmLinuxIptables(allowedServerIp);
+        }
+    }
+
+    public void Disarm()
+    {
+        IsArmed = false;
+        try
+        {
+            if (File.Exists(_lockFilePath)) File.Delete(_lockFilePath);
+        }
+        catch { }
+
+        if (OperatingSystem.IsWindows() && DesktopCoreProcessRunner.IsWindowsAdministrator())
+        {
+            DisarmWindowsFirewall();
+        }
+        else if (OperatingSystem.IsLinux() && Environment.UserName == "root")
+        {
+            DisarmLinuxIptables();
+        }
+    }
+
+    private static void ArmWindowsFirewall(string? allowedServerIp)
+    {
+        DisarmWindowsFirewall();
+        RunCmd("netsh", $"advfirewall firewall add rule name=\"{WinRulePrefix}AllowLan\" dir=out action=allow remoteip=127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16");
+        if (!string.IsNullOrWhiteSpace(allowedServerIp) && System.Net.IPAddress.TryParse(allowedServerIp, out _))
+        {
+            RunCmd("netsh", $"advfirewall firewall add rule name=\"{WinRulePrefix}AllowServer\" dir=out action=allow remoteip={allowedServerIp}");
+        }
+        RunCmd("netsh", $"advfirewall firewall add rule name=\"{WinRulePrefix}BlockAll\" dir=out action=block remoteip=any");
+    }
+
+    private static void DisarmWindowsFirewall()
+    {
+        foreach (var suffix in new[] { "AllowLan", "AllowServer", "BlockAll" })
+        {
+            RunCmd("netsh", $"advfirewall firewall delete rule name=\"{WinRulePrefix}{suffix}\"");
+        }
+    }
+
+    private static void ArmLinuxIptables(string? allowedServerIp)
+    {
+        DisarmLinuxIptables();
+        RunCmd("iptables", $"-N {LinuxChain}");
+        RunCmd("iptables", $"-A {LinuxChain} -o lo -j ACCEPT");
+        RunCmd("iptables", $"-A {LinuxChain} -o tun+ -j ACCEPT");
+        RunCmd("iptables", $"-A {LinuxChain} -d 10.0.0.0/8 -j ACCEPT");
+        RunCmd("iptables", $"-A {LinuxChain} -d 172.16.0.0/12 -j ACCEPT");
+        RunCmd("iptables", $"-A {LinuxChain} -d 192.168.0.0/16 -j ACCEPT");
+        if (!string.IsNullOrWhiteSpace(allowedServerIp) && System.Net.IPAddress.TryParse(allowedServerIp, out _))
+        {
+            RunCmd("iptables", $"-A {LinuxChain} -d {allowedServerIp} -j ACCEPT");
+        }
+        RunCmd("iptables", $"-A {LinuxChain} -j DROP");
+        RunCmd("iptables", $"-I OUTPUT 1 -j {LinuxChain}");
+    }
+
+    private static void DisarmLinuxIptables()
+    {
+        RunCmd("iptables", $"-D OUTPUT -j {LinuxChain}");
+        RunCmd("iptables", $"-F {LinuxChain}");
+        RunCmd("iptables", $"-X {LinuxChain}");
+    }
+
+    private static void RunCmd(string file, string args)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = file,
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            p?.WaitForExit(3000);
+        }
+        catch { }
     }
 }

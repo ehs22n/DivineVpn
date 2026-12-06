@@ -355,22 +355,152 @@ public class ParserAndConfigTests
         }
     }
 
+    [Fact]
+    public async Task KillSwitch_DefaultsFalse_PersistsSqlite_AndLocksOnUnexpectedDrop()
+    {
+        Assert.False(new AppSettings().KillSwitch);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dvpn-ks-test-{Guid.NewGuid():N}");
+        try
+        {
+            var storage = new StorageService(tempDir);
+            var state = new AppStateData
+            {
+                Settings = new AppSettings
+                {
+                    KillSwitch = true,
+                    AutoReconnect = false
+                },
+                Profiles =
+                [
+                    new ServerProfile { Id = "n1", Name = "KS-Node", Server = "1.2.3.4", Port = 443, Uuid = "1111" }
+                ]
+            };
+            state.Settings.SelectedProfileId = "n1";
+            storage.Save(state);
+
+            var reloaded = storage.Load();
+            Assert.True(reloaded.Settings.KillSwitch);
+
+            var proxy = new FakeProxyAdapter();
+            var runner = new FakeCoreRunner();
+            var ks = new FakeKillSwitchAdapter();
+            using var engine = new VpnEngineController(
+                storage,
+                proxy,
+                runner,
+                new FakeNetworkSource(),
+                new FakeProcessDiscovery(),
+                deferInitialLoad: false,
+                killSwitchAdapter: ks);
+
+            await engine.ToggleConnectionAsync();
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            Assert.True(proxy.IsProxyActive);
+            Assert.True(ks.IsArmed);
+
+            runner.SimulateExit(1);
+            Assert.Equal(VpnConnectionState.Reconnecting, engine.ConnectionState);
+            Assert.True(proxy.IsProxyActive);
+            Assert.True(ks.IsArmed);
+
+            await engine.DisconnectAsync();
+            Assert.Equal(VpnConnectionState.Disconnected, engine.ConnectionState);
+            Assert.False(proxy.IsProxyActive);
+            Assert.False(ks.IsArmed);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ExtendedProtocols_ParseAndPassSingBoxSchemaCheck()
+    {
+        var input = """
+            openconnect://alice:secret@oc.example.com:443?sni=oc.example.com#OC-Node
+            ssh://root:pass123@ssh.example.com:2222#SSH-Node
+            anytls://anypass@any.example.com:443?sni=any.example.com&fp=chrome#AnyTLS-Node
+            shadowtls://stpass@st.example.com:443?version=3&sni=st.example.com#ShadowTLS-Node
+            tailscale://tskey-auth-abc123@control.example.com#TS-Node
+            """;
+
+        var list = ShareLinkParser.ParseMany(input);
+        Assert.Equal(5, list.Count);
+        Assert.Equal(ProxyProtocol.OpenConnect, list[0].Protocol);
+        Assert.Equal(ProxyProtocol.Ssh, list[1].Protocol);
+        Assert.Equal(ProxyProtocol.AnyTls, list[2].Protocol);
+        Assert.Equal(ProxyProtocol.ShadowTls, list[3].Protocol);
+        Assert.Equal(ProxyProtocol.Tailscale, list[4].Protocol);
+
+        var singBox = FindSingBoxBinary();
+        var settings = new AppSettings { TunMode = false, AutoFailover = false };
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dvpn-extproto-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            foreach (var profile in list)
+            {
+                var json = SingBoxConfigGenerator.Generate(profile, settings, androidMode: false);
+                if (singBox != null)
+                {
+                    var cfgPath = Path.Combine(tempDir, $"{profile.Protocol}.json");
+                    File.WriteAllText(cfgPath, json);
+                    var psi = new ProcessStartInfo(singBox, $"check -c \"{cfgPath}\"")
+                    {
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = Process.Start(psi)!;
+                    var err = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(10000);
+                    Assert.True(proc.ExitCode == 0, $"sing-box check failed for {profile.Protocol}: {err}\n{json}");
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
     private sealed class FakeProxyAdapter : ISystemProxyAdapter
     {
-        public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains) { }
-        public void ClearProxy() { }
-        public void RecoverOrphanedProxy() { }
+        public bool IsProxyActive { get; private set; }
+        public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains) => IsProxyActive = true;
+        public void ClearProxy() => IsProxyActive = false;
+        public void RecoverOrphanedProxy() => IsProxyActive = false;
+    }
+
+    private sealed class FakeKillSwitchAdapter : IKillSwitchAdapter
+    {
+        public bool IsArmed { get; private set; }
+        public void Arm(string? allowedServerIp, bool tunMode) => IsArmed = true;
+        public void Disarm() => IsArmed = false;
+        public void RecoverOrphanedLock() => IsArmed = false;
     }
 
     private sealed class FakeCoreRunner : ICoreProcessRunner
     {
         public event Action<string>? LogReceived;
         public event Action<int>? Exited;
-        public bool IsRunning => false;
+        public bool IsRunning { get; private set; }
         public string? FindCoreExecutable() => "sing-box.exe";
         public Task<string> DownloadCoreAsync(Action<string>? progress = null, CancellationToken ct = default) => Task.FromResult("sing-box.exe");
-        public Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode) => Task.FromResult((true, "OK"));
-        public void Stop() { }
+        public Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode)
+        {
+            IsRunning = true;
+            return Task.FromResult((true, "OK"));
+        }
+        public void Stop() => IsRunning = false;
+        public void SimulateExit(int code)
+        {
+            IsRunning = false;
+            Exited?.Invoke(code);
+        }
         public void Dispose() { }
     }
 

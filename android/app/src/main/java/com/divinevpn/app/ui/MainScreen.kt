@@ -1403,6 +1403,7 @@ private fun LogsAndSettingsTab(
     var mixedPortText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var autoReconnect by remember(settings.autoReconnect) { mutableStateOf(settings.autoReconnect) }
     var autoFailover by remember(settings.autoFailover) { mutableStateOf(settings.autoFailover) }
+    var killSwitch by remember(settings.killSwitch) { mutableStateOf(settings.killSwitch) }
     val primaryHost = shareLanIps.firstOrNull() ?: "192.168.43.1"
     val effectivePort = mixedPortText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: settings.mixedPort
 
@@ -1430,6 +1431,48 @@ private fun LogsAndSettingsTab(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Multi-Node Failover Pool", color = InkPrimary, fontSize = 13.sp)
                         Switch(checked = autoFailover, onCheckedChange = { autoFailover = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Kill Switch", color = InkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Block all internet if VPN drops unexpectedly until Disconnect",
+                                color = InkMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = killSwitch,
+                            onCheckedChange = {
+                                killSwitch = it
+                                onSaveSettings(
+                                    settings.copy(
+                                        remoteDns = remoteDns,
+                                        directDns = directDns,
+                                        mixedPort = effectivePort,
+                                        autoReconnect = autoReconnect,
+                                        autoFailover = autoFailover,
+                                        killSwitch = it
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("OS Always-On & Block Mode", color = InkPrimary, fontSize = 12.5.sp)
+                            Text("Optional system-level block without VPN", color = InkMuted, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent("android.settings.VPN_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            },
+                            border = BorderStroke(1.dp, BorderHairline)
+                        ) {
+                            Text("VPN Settings", fontSize = 11.5.sp, color = SignalBlue)
+                        }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -1470,7 +1513,8 @@ private fun LogsAndSettingsTab(
                                     directDns = directDns,
                                     mixedPort = effectivePort,
                                     autoReconnect = autoReconnect,
-                                    autoFailover = autoFailover
+                                    autoFailover = autoFailover,
+                                    killSwitch = killSwitch
                                 )
                             )
                         },
@@ -1754,6 +1798,11 @@ private fun protocolColors(p: ServerProfile): Pair<Color, Color> = when {
     p.protocol == ProxyProtocol.WIREGUARD -> Color(0xFFD1FAE5) to Color(0xFF047857)
     p.protocol == ProxyProtocol.TROJAN -> Color(0xFFFFE4E6) to Color(0xFFBE123C)
     p.protocol == ProxyProtocol.TUIC -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
+    p.protocol == ProxyProtocol.OPENCONNECT -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+    p.protocol == ProxyProtocol.SSH -> Color(0xFFCCFBF1) to Color(0xFF0F766E)
+    p.protocol == ProxyProtocol.ANYTLS -> Color(0xFFFCE7F3) to Color(0xFF9D174D)
+    p.protocol == ProxyProtocol.SHADOWTLS -> Color(0xFFF3E8FF) to Color(0xFF6B21A8)
+    p.protocol == ProxyProtocol.TAILSCALE -> Color(0xFFECFDF5) to Color(0xFF065F46)
     else -> Color(0xFFF1F5F9) to Color(0xFF334155)
 }
 

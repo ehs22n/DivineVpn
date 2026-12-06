@@ -32,9 +32,15 @@ public sealed class ServerItemViewModel
     public string Name => Model.Name;
     public string ProtocolBadge => Model.ProtocolBadge;
     public string EndpointDisplay => Model.EndpointDisplay;
-    public string TransportInfo => Model.Protocol == ProxyProtocol.WireGuard
-        ? $"MTU {Model.WgMtu}"
-        : $"{Model.Network.ToUpperInvariant()} · {Model.Security.ToUpperInvariant()}";
+    public string TransportInfo => Model.Protocol switch
+    {
+        ProxyProtocol.WireGuard => $"MTU {Model.WgMtu}",
+        ProxyProtocol.OpenConnect => "ANYCONNECT · TLS",
+        ProxyProtocol.Ssh => "SSHv2 TUNNEL",
+        ProxyProtocol.Tailscale => "MESH WG",
+        ProxyProtocol.ShadowTls => $"v{Model.ShadowTlsVersion} · TLS",
+        _ => $"{Model.Network.ToUpperInvariant()} · {Model.Security.ToUpperInvariant()}"
+    };
 
     public string ProtocolBadgeBg => Model.Protocol switch
     {
@@ -44,6 +50,11 @@ public sealed class ServerItemViewModel
         ProxyProtocol.WireGuard => "#D1FAE5",
         ProxyProtocol.Trojan => "#FFE4E6",
         ProxyProtocol.Tuic => "#F3E8FF",
+        ProxyProtocol.OpenConnect => "#E0E7FF",
+        ProxyProtocol.Ssh => "#CCFBF1",
+        ProxyProtocol.AnyTls => "#FCE7F3",
+        ProxyProtocol.ShadowTls => "#F3E8FF",
+        ProxyProtocol.Tailscale => "#ECFDF5",
         _ => "#F1F5F9"
     };
 
@@ -55,6 +66,11 @@ public sealed class ServerItemViewModel
         ProxyProtocol.WireGuard => "#047857",
         ProxyProtocol.Trojan => "#BE123C",
         ProxyProtocol.Tuic => "#7E22CE",
+        ProxyProtocol.OpenConnect => "#3730A3",
+        ProxyProtocol.Ssh => "#0F766E",
+        ProxyProtocol.AnyTls => "#9D174D",
+        ProxyProtocol.ShadowTls => "#6B21A8",
+        ProxyProtocol.Tailscale => "#065F46",
         _ => "#334155"
     };
 
@@ -467,6 +483,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         get => _engine.Settings.AutoFailover;
         set { _engine.UpdateSettings(s => s.AutoFailover = value); OnPropertyChanged(); }
+    }
+
+    public bool KillSwitch
+    {
+        get => _engine.Settings.KillSwitch;
+        set { _engine.UpdateSettings(s => s.KillSwitch = value); OnPropertyChanged(); }
     }
 
     public string SelectedServerTitle => _engine.SelectedProfile?.Name ?? "No Server Selected";

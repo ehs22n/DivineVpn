@@ -11,9 +11,20 @@ public enum ProxyProtocol
     Hysteria2,
     Tuic,
     WireGuard,
+    OpenConnect,
+    Ssh,
+    AnyTls,
+    ShadowTls,
+    Tailscale,
     Socks,
     Http,
     RawJson
+}
+
+public static class ProxyProtocolExtensions
+{
+    public static bool IsEndpointProtocol(this ProxyProtocol p) =>
+        p is ProxyProtocol.WireGuard or ProxyProtocol.OpenConnect or ProxyProtocol.Tailscale;
 }
 
 public enum RoutingMode
@@ -121,6 +132,11 @@ public sealed class ServerProfile
     public string? WgReserved { get; set; }
     public int WgMtu { get; set; } = 1420;
 
+    // Extended protocols (SSH, ShadowTLS, Tailscale)
+    public string? SshPrivateKey { get; set; }
+    public int ShadowTlsVersion { get; set; } = 3;
+    public string? TailscaleAuthKey { get; set; }
+
     // Raw outbound JSON fallback
     public string? RawOutboundJson { get; set; }
     public string RawShareLink { get; set; } = string.Empty;
@@ -140,6 +156,11 @@ public sealed class ServerProfile
         ProxyProtocol.Hysteria2 => "HY2",
         ProxyProtocol.Tuic => "TUIC",
         ProxyProtocol.WireGuard => "WG",
+        ProxyProtocol.OpenConnect => "OPENCONNECT",
+        ProxyProtocol.Ssh => "SSH",
+        ProxyProtocol.AnyTls => "ANYTLS",
+        ProxyProtocol.ShadowTls => "SHADOWTLS",
+        ProxyProtocol.Tailscale => "TAILSCALE",
         ProxyProtocol.Socks => "SOCKS5",
         ProxyProtocol.Http => "HTTP",
         _ => "JSON"
@@ -173,6 +194,7 @@ public sealed class AppSettings
     public bool MinimizeToTray { get; set; } = true;
     public bool AutoReconnect { get; set; } = true;
     public bool AutoFailover { get; set; } = true;
+    public bool KillSwitch { get; set; } = false;
     public List<BypassDomainRule> BypassDomains { get; set; } = new();
     public List<BypassAppRule> BypassApps { get; set; } = new();
 }

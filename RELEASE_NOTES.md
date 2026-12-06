@@ -1,15 +1,14 @@
-# DivineVpn v1.1.6
+# DivineVpn v1.1.7
 
-## What's Fixed
-- **Fixed Android "Package Appears to Be Invalid" Installation Error:**
-  - Unified Android distribution into a single clean standalone **`DivineVpn-universal-release.apk`** (supporting `arm64-v8a`, `armeabi-v7a`, and `x86_64`), eliminating ABI-split selection mistakes and partial `lib/x86` packaging entries.
-  - Removed Google Play `dependenciesInfo` signing block (`0x504b4453`), VCS metadata, baseline ART profile assets, and `v3` signature metadata, keeping clean standard **`SHA256withRSA` V2** APK signing (`minSdk = 29`, matching `v1.1.4+` keystore).
-  - *(Note: If upgrading from an older debug build (`v1.0.x–v1.1.1`) or `v1.1.2`/`v1.1.3`, uninstall the old package once first after copying your backup in **Settings -> Copy Backup**; versions `v1.1.4+` share the same signing certificate and update in place.)*
-- **Includes All Recent Features:**
-  - Clean transparent DivineVpn logo across Android launcher, notifications, splash screen, and Desktop (`v1.1.5`).
-  - CameraX QR scanner, QR share links, `dns-hosts` + TLS Fragmentation, and Hotspot/LAN VPN Share (`SQLite`).
+## What's New
+- **Cross-Platform Kill Switch (Off by Default, Saved in SQLite):**
+  - **Android:** Keeps the active TUN interface locked on unexpected tunnel drop/restart until you explicitly tap **Disconnect**, preventing IP leaks (plus shortcut to OS Always-On VPN & Block mode).
+  - **Windows & Linux Desktop:** Locks System Proxy (`127.0.0.1:<port>`) in Proxy mode and applies OS firewall rules (`netsh advfirewall` / `iptables`) in elevated TUN mode if the tunnel drops unexpectedly until **Disconnect**.
+- **Expanded Native `sing-box 1.14.7` Protocols (Android, Windows & Linux):**
+  - Added **OpenConnect** (`openconnect://` / `anyconnect://`), **SSH Tunnel** (`ssh://`), **AnyTLS** (`anytls://`), **ShadowTLS** (`shadowtls://`), and **Tailscale** (`tailscale://`) alongside **WireGuard**, **VLESS** (+ Reality), **VMess**, **Trojan**, **Shadowsocks**, **Hysteria2**, **TUIC**, **SOCKS5**, and **HTTP**.
+  - Full QR Code sharing/scanning and `sing-box` schema validation support across all platforms.
 
 ## Assets Included
-- **Android (Universal — Works on All Phones):** `DivineVpn-universal-release.apk`
+- **Android (Universal):** `DivineVpn-universal-release.apk`
 - **Windows (x64):** `DivineVpn-win-x64.zip`
 - **Linux (x64):** `DivineVpn-linux-x64.tar.gz`

@@ -16,6 +16,7 @@ public sealed class VpnEngineController : IVpnEngineController
     private readonly ICoreProcessRunner _coreRunner;
     private readonly INetworkChangeSource _networkChangeSource;
     private readonly IProcessDiscoveryService _processDiscovery;
+    private readonly IKillSwitchAdapter _killSwitchAdapter;
 
     private AppStateData _state = new();
     private UpdateInfo? _availableUpdate;
@@ -54,13 +55,15 @@ public sealed class VpnEngineController : IVpnEngineController
         ICoreProcessRunner coreRunner,
         INetworkChangeSource networkChangeSource,
         IProcessDiscoveryService processDiscovery,
-        bool deferInitialLoad = false)
+        bool deferInitialLoad = false,
+        IKillSwitchAdapter? killSwitchAdapter = null)
     {
         _storage = storage;
         _proxyAdapter = proxyAdapter;
         _coreRunner = coreRunner;
         _networkChangeSource = networkChangeSource;
         _processDiscovery = processDiscovery;
+        _killSwitchAdapter = killSwitchAdapter ?? NullKillSwitchAdapter.Instance;
 
         _coreRunner.LogReceived += line => LogReceived?.Invoke(line);
         _coreRunner.Exited += OnCoreProcessExited;
@@ -71,6 +74,7 @@ public sealed class VpnEngineController : IVpnEngineController
         if (!deferInitialLoad)
         {
             _proxyAdapter.RecoverOrphanedProxy();
+            _killSwitchAdapter.RecoverOrphanedLock();
             _state = _storage.Load();
             RefreshPreviewConfig();
         }
@@ -82,7 +86,11 @@ public sealed class VpnEngineController : IVpnEngineController
     public async Task InitializeAsync(IProgress<string>? splashProgress = null, CancellationToken ct = default)
     {
         splashProgress?.Report("Checking system proxy state…");
-        await Task.Run(() => _proxyAdapter.RecoverOrphanedProxy(), ct);
+        await Task.Run(() =>
+        {
+            _proxyAdapter.RecoverOrphanedProxy();
+            _killSwitchAdapter.RecoverOrphanedLock();
+        }, ct);
 
         splashProgress?.Report("Loading SQLite database, servers & bypass rules…");
         _state = await Task.Run(() => _storage.Load(), ct);
@@ -208,6 +216,7 @@ public sealed class VpnEngineController : IVpnEngineController
         {
             _coreRunner.Stop();
             _proxyAdapter.ClearProxy();
+            _killSwitchAdapter.Disarm();
             SetConnectionState(VpnConnectionState.Disconnected);
             _telemetry = new VpnTelemetry();
             TelemetryUpdated?.Invoke(_telemetry);
@@ -589,6 +598,7 @@ public sealed class VpnEngineController : IVpnEngineController
                 MinimizeToTray = _state.Settings.MinimizeToTray,
                 AutoReconnect = _state.Settings.AutoReconnect,
                 AutoFailover = _state.Settings.AutoFailover,
+                KillSwitch = _state.Settings.KillSwitch,
                 BypassDomains = _state.Settings.BypassDomains,
                 BypassApps = _state.Settings.BypassApps
             };
@@ -612,7 +622,13 @@ public sealed class VpnEngineController : IVpnEngineController
                     needProxyFallbackRetry = true;
                     return;
                 }
+                if (isReconnect && _state.Settings.KillSwitch && !_userRequestedDisconnect)
+                {
+                    EngageKillSwitchHold(effectiveTunMode, msg);
+                    return;
+                }
                 _proxyAdapter.ClearProxy();
+                _killSwitchAdapter.Disarm();
                 SetConnectionState(VpnConnectionState.Disconnected);
                 StatusMessageChanged?.Invoke(msg);
                 LogReceived?.Invoke($"[ERROR] {msg}");
@@ -639,11 +655,19 @@ public sealed class VpnEngineController : IVpnEngineController
             if (!effectiveTunMode)
             {
                 _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains);
+                if (_state.Settings.KillSwitch)
+                {
+                    _killSwitchAdapter.Arm(resolvedHosts.Values.SelectMany(v => v).FirstOrDefault(), tunMode: false);
+                }
                 LogReceived?.Invoke($"[ENGINE] System proxy active on 127.0.0.1:{_activeMixedPort}");
             }
             else
             {
                 _proxyAdapter.ClearProxy();
+                if (_state.Settings.KillSwitch)
+                {
+                    _killSwitchAdapter.Arm(resolvedHosts.Values.SelectMany(v => v).FirstOrDefault(), tunMode: true);
+                }
                 LogReceived?.Invoke("[ENGINE] TUN VPN tunnel active.");
             }
 
@@ -709,7 +733,13 @@ public sealed class VpnEngineController : IVpnEngineController
                 return;
             }
             _coreRunner.Stop();
+            if (isReconnect && _state.Settings.KillSwitch && !_userRequestedDisconnect)
+            {
+                EngageKillSwitchHold(_state.Settings.TunMode, ex.Message);
+                return;
+            }
             _proxyAdapter.ClearProxy();
+            _killSwitchAdapter.Disarm();
             SetConnectionState(VpnConnectionState.Disconnected);
             StatusMessageChanged?.Invoke($"Connection error: {ex.Message}");
             LogReceived?.Invoke($"[ERROR] {ex.Message}");
@@ -735,13 +765,31 @@ public sealed class VpnEngineController : IVpnEngineController
         {
             _ = TriggerAutoReconnectAsync("Core process stopped unexpectedly");
         }
+        else if (_state.Settings.KillSwitch)
+        {
+            _watchdogTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            EngageKillSwitchHold(_state.Settings.TunMode, $"core exited (code {exitCode})");
+        }
         else
         {
             _watchdogTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _proxyAdapter.ClearProxy();
+            _killSwitchAdapter.Disarm();
             SetConnectionState(VpnConnectionState.Disconnected);
             StatusMessageChanged?.Invoke($"sing-box exited (code {exitCode}).");
         }
+    }
+
+    private void EngageKillSwitchHold(bool tunMode, string reason)
+    {
+        if (!tunMode && _activeMixedPort > 0)
+        {
+            _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains);
+        }
+        _killSwitchAdapter.Arm(null, tunMode);
+        SetConnectionState(VpnConnectionState.Reconnecting);
+        StatusMessageChanged?.Invoke("Kill Switch active — internet blocked. Click Disconnect to restore.");
+        LogReceived?.Invoke($"[KILL SWITCH] Internet blocked ({reason}). Waiting for explicit Disconnect.");
     }
 
     private void OnNetworkChanged()
@@ -890,7 +938,7 @@ public sealed class VpnEngineController : IVpnEngineController
     {
         if (!_state.Settings.AutoFailover) return [];
         var candidates = _state.Profiles
-            .Where(p => p.Id != primary.Id && p.Protocol != ProxyProtocol.WireGuard)
+            .Where(p => p.Id != primary.Id && !p.Protocol.IsEndpointProtocol())
             .OrderBy(p => p.LatencyMs is > 0 ? p.LatencyMs.Value : (p.LatencyMs == null ? int.MaxValue - 1 : int.MaxValue))
             .ToList();
 
@@ -938,6 +986,7 @@ public sealed class VpnEngineController : IVpnEngineController
         _networkChangeSource.Dispose();
         _coreRunner.Dispose();
         _proxyAdapter.ClearProxy();
+        _killSwitchAdapter.Disarm();
         _lifecycleLock.Dispose();
     }
 }

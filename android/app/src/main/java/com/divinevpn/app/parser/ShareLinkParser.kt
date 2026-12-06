@@ -56,6 +56,11 @@ object ShareLinkParser {
                 lower.startsWith("hy2://") || lower.startsWith("hysteria2://") -> parseHysteria2(line)
                 lower.startsWith("tuic://") -> parseTuic(line)
                 lower.startsWith("wg://") || lower.startsWith("wireguard://") -> parseWireGuardUri(line)
+                lower.startsWith("openconnect://") || lower.startsWith("anyconnect://") -> parseOpenConnectUri(line)
+                lower.startsWith("ssh://") -> parseSshUri(line)
+                lower.startsWith("anytls://") -> parseAnyTlsUri(line)
+                lower.startsWith("shadowtls://") -> parseShadowTlsUri(line)
+                lower.startsWith("tailscale://") -> parseTailscaleUri(line)
                 lower.startsWith("socks://") || lower.startsWith("socks5://") -> parseSocksOrHttp(line, ProxyProtocol.SOCKS)
                 lower.startsWith("http://") || lower.startsWith("https://") -> parseSocksOrHttp(line, ProxyProtocol.HTTP)
                 else -> null
@@ -347,6 +352,100 @@ object ShareLinkParser {
         )
     }
 
+    private fun parseOpenConnectUri(raw: String): ServerProfile? {
+        val parts = splitUriParts(raw, defaultPort = 443) ?: return null
+        val port = if (parts.port > 0) parts.port else 443
+        val (user, pass) = splitUserPass(parts.userInfo)
+        return ServerProfile(
+            name = parts.fragment.ifBlank { "OpenConnect ${parts.host}:$port" },
+            protocol = ProxyProtocol.OPENCONNECT,
+            server = parts.host,
+            port = port,
+            username = user,
+            password = pass,
+            security = "tls",
+            sni = parts.query["sni"]?.takeIf { it.isNotBlank() } ?: parts.host,
+            allowInsecure = isTrue(parts.query["insecure"] ?: parts.query["allowInsecure"])
+        )
+    }
+
+    private fun parseSshUri(raw: String): ServerProfile? {
+        val parts = splitUriParts(raw, defaultPort = 22) ?: return null
+        val port = if (parts.port > 0) parts.port else 22
+        val (user, pass) = splitUserPass(parts.userInfo)
+        return ServerProfile(
+            name = parts.fragment.ifBlank { "SSH ${parts.host}:$port" },
+            protocol = ProxyProtocol.SSH,
+            server = parts.host,
+            port = port,
+            username = user?.ifBlank { "root" } ?: "root",
+            password = pass,
+            sshPrivateKey = (parts.query["pk"] ?: parts.query["private_key"])?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun parseAnyTlsUri(raw: String): ServerProfile? {
+        val parts = splitUriParts(raw) ?: return null
+        return ServerProfile(
+            name = parts.fragment.ifBlank { "AnyTLS ${parts.host}:${parts.port}" },
+            protocol = ProxyProtocol.ANYTLS,
+            server = parts.host,
+            port = parts.port,
+            password = urlDecode(parts.userInfo),
+            security = "tls",
+            sni = (parts.query["sni"] ?: parts.query["peer"])?.takeIf { it.isNotBlank() } ?: parts.host,
+            alpn = parts.query["alpn"]?.takeIf { it.isNotBlank() },
+            fingerprint = parts.query["fp"]?.takeIf { it.isNotBlank() },
+            allowInsecure = isTrue(parts.query["insecure"] ?: parts.query["allowInsecure"])
+        )
+    }
+
+    private fun parseShadowTlsUri(raw: String): ServerProfile? {
+        val parts = splitUriParts(raw) ?: return null
+        val ver = (parts.query["version"] ?: parts.query["v"])?.toIntOrNull()?.takeIf { it in 1..3 } ?: 3
+        return ServerProfile(
+            name = parts.fragment.ifBlank { "ShadowTLS ${parts.host}:${parts.port}" },
+            protocol = ProxyProtocol.SHADOWTLS,
+            server = parts.host,
+            port = parts.port,
+            password = urlDecode(parts.userInfo),
+            shadowTlsVersion = ver,
+            security = "tls",
+            sni = (parts.query["sni"] ?: parts.query["peer"])?.takeIf { it.isNotBlank() } ?: parts.host,
+            alpn = parts.query["alpn"]?.takeIf { it.isNotBlank() },
+            fingerprint = parts.query["fp"]?.takeIf { it.isNotBlank() },
+            allowInsecure = isTrue(parts.query["insecure"] ?: parts.query["allowInsecure"])
+        )
+    }
+
+    private fun parseTailscaleUri(raw: String): ServerProfile? {
+        val parts = splitUriParts(raw, defaultPort = 443) ?: return null
+        val authKey = parts.userInfo.takeIf { it.isNotBlank() }?.let { urlDecode(it) }
+            ?: (parts.query["auth_key"] ?: parts.query["authkey"])?.takeIf { it.isNotBlank() }
+            ?: return null
+        val effectiveHost = parts.host.ifBlank { "tailscale" }
+        val effectivePort = if (parts.port > 0) parts.port else 443
+        return ServerProfile(
+            name = parts.fragment.ifBlank { "Tailscale ($effectiveHost)" },
+            protocol = ProxyProtocol.TAILSCALE,
+            server = effectiveHost,
+            port = effectivePort,
+            tailscaleAuthKey = authKey,
+            password = authKey
+        )
+    }
+
+    private fun splitUserPass(userInfo: String): Pair<String?, String?> {
+        if (userInfo.isBlank()) return null to null
+        val dec = if (userInfo.contains(':')) userInfo else (tryDecodeBase64(userInfo) ?: userInfo)
+        val idx = dec.indexOf(':')
+        return if (idx >= 0) {
+            urlDecode(dec.substring(0, idx)) to urlDecode(dec.substring(idx + 1))
+        } else {
+            urlDecode(dec) to null
+        }
+    }
+
     private fun tryParseJsonConfig(json: String, subscriptionId: String?): List<ServerProfile> {
         val list = mutableListOf<ServerProfile>()
         try {
@@ -475,6 +574,11 @@ object ShareLinkParser {
         "hysteria2" -> ProxyProtocol.HYSTERIA2
         "tuic" -> ProxyProtocol.TUIC
         "wireguard" -> ProxyProtocol.WIREGUARD
+        "openconnect" -> ProxyProtocol.OPENCONNECT
+        "ssh" -> ProxyProtocol.SSH
+        "anytls" -> ProxyProtocol.ANYTLS
+        "shadowtls" -> ProxyProtocol.SHADOWTLS
+        "tailscale" -> ProxyProtocol.TAILSCALE
         "socks" -> ProxyProtocol.SOCKS
         "http" -> ProxyProtocol.HTTP
         else -> ProxyProtocol.RAW_JSON
@@ -488,7 +592,7 @@ object ShareLinkParser {
         val fragment: String
     )
 
-    private fun splitUriParts(raw: String): UriParts? {
+    private fun splitUriParts(raw: String, defaultPort: Int? = null): UriParts? {
         val idx = raw.indexOf("://")
         var rest = if (idx >= 0) raw.substring(idx + 3) else raw
         var fragment = ""
@@ -516,21 +620,23 @@ object ShareLinkParser {
             rest = rest.substring(atIdx + 1)
         }
         rest = rest.trimEnd('/')
-        val hp = splitHostPort(rest) ?: return null
+        val hp = splitHostPort(rest, defaultPort) ?: return null
         return UriParts(userInfo, hp.first, hp.second, query, fragment)
     }
 
-    private fun splitHostPort(input: String): Pair<String, Int>? {
+    private fun splitHostPort(input: String, defaultPort: Int? = null): Pair<String, Int>? {
         val s = input.trim()
         if (s.startsWith("[")) {
             val close = s.indexOf(']')
             if (close <= 1) return null
             val h = s.substring(1, close)
-            val p = if (close + 1 < s.length && s[close + 1] == ':') s.substring(close + 2).toIntOrNull() ?: return null else 443
+            val p = if (close + 1 < s.length && s[close + 1] == ':') s.substring(close + 2).toIntOrNull() ?: return null else (defaultPort ?: 443)
             return h to p
         }
         val colon = s.lastIndexOf(':')
-        if (colon <= 0) return null
+        if (colon <= 0) {
+            return if (defaultPort != null && s.isNotEmpty()) s to defaultPort else null
+        }
         val h = s.substring(0, colon)
         val p = s.substring(colon + 1).toIntOrNull() ?: return null
         return h to p

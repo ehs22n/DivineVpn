@@ -9,6 +9,23 @@ public interface ISystemProxyAdapter
     void RecoverOrphanedProxy();
 }
 
+public interface IKillSwitchAdapter
+{
+    bool IsArmed { get; }
+    void Arm(string? allowedServerIp, bool tunMode);
+    void Disarm();
+    void RecoverOrphanedLock();
+}
+
+public sealed class NullKillSwitchAdapter : IKillSwitchAdapter
+{
+    public static readonly NullKillSwitchAdapter Instance = new();
+    public bool IsArmed { get; private set; }
+    public void Arm(string? allowedServerIp, bool tunMode) => IsArmed = true;
+    public void Disarm() => IsArmed = false;
+    public void RecoverOrphanedLock() => IsArmed = false;
+}
+
 public interface ICoreProcessRunner : IDisposable
 {
     event Action<string>? LogReceived;

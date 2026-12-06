@@ -5,7 +5,10 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class ProxyProtocol {
-    VLESS, VMESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD, SOCKS, HTTP, RAW_JSON
+    VLESS, VMESS, TROJAN, SHADOWSOCKS, HYSTERIA2, TUIC, WIREGUARD, OPENCONNECT, SSH, ANYTLS, SHADOWTLS, TAILSCALE, SOCKS, HTTP, RAW_JSON;
+
+    fun isEndpointProtocol(): Boolean =
+        this == WIREGUARD || this == OPENCONNECT || this == TAILSCALE
 }
 
 enum class RoutingMode {
@@ -77,6 +80,9 @@ data class ServerProfile(
     val wgAddress: String? = null,
     val wgReserved: String? = null,
     val wgMtu: Int = 1420,
+    val sshPrivateKey: String? = null,
+    val shadowTlsVersion: Int = 3,
+    val tailscaleAuthKey: String? = null,
     val rawOutboundJson: String? = null,
     val rawShareLink: String = "",
     val subscriptionId: String? = null,
@@ -92,6 +98,11 @@ data class ServerProfile(
             protocol == ProxyProtocol.HYSTERIA2 -> "HY2"
             protocol == ProxyProtocol.TUIC -> "TUIC"
             protocol == ProxyProtocol.WIREGUARD -> "WG"
+            protocol == ProxyProtocol.OPENCONNECT -> "OPENCONNECT"
+            protocol == ProxyProtocol.SSH -> "SSH"
+            protocol == ProxyProtocol.ANYTLS -> "ANYTLS"
+            protocol == ProxyProtocol.SHADOWTLS -> "SHADOWTLS"
+            protocol == ProxyProtocol.TAILSCALE -> "TAILSCALE"
             protocol == ProxyProtocol.SOCKS -> "SOCKS5"
             protocol == ProxyProtocol.HTTP -> "HTTP"
             else -> "JSON"
@@ -135,6 +146,9 @@ data class ServerProfile(
         putOpt("wgAddress", wgAddress)
         putOpt("wgReserved", wgReserved)
         put("wgMtu", wgMtu)
+        putOpt("sshPrivateKey", sshPrivateKey)
+        put("shadowTlsVersion", shadowTlsVersion)
+        putOpt("tailscaleAuthKey", tailscaleAuthKey)
         putOpt("rawOutboundJson", rawOutboundJson)
         put("rawShareLink", rawShareLink)
         putOpt("subscriptionId", subscriptionId)
@@ -177,6 +191,9 @@ data class ServerProfile(
             wgAddress = j.optString("wgAddress").takeIf { it.isNotEmpty() },
             wgReserved = j.optString("wgReserved").takeIf { it.isNotEmpty() },
             wgMtu = j.optInt("wgMtu", 1420),
+            sshPrivateKey = j.optString("sshPrivateKey").takeIf { it.isNotEmpty() },
+            shadowTlsVersion = j.optInt("shadowTlsVersion", 3),
+            tailscaleAuthKey = j.optString("tailscaleAuthKey").takeIf { it.isNotEmpty() },
             rawOutboundJson = j.optString("rawOutboundJson").takeIf { it.isNotEmpty() },
             rawShareLink = j.optString("rawShareLink", ""),
             subscriptionId = j.optString("subscriptionId").takeIf { it.isNotEmpty() },
@@ -226,6 +243,7 @@ data class AppSettings(
     val selectedProfileId: String? = null,
     val autoReconnect: Boolean = true,
     val autoFailover: Boolean = true,
+    val killSwitch: Boolean = false,
     val shareVpnOnHotspot: Boolean = false,
     val bypassDomains: List<BypassDomainRule> = emptyList(),
     val bypassedPackages: Set<String> = emptySet()
@@ -239,6 +257,7 @@ data class AppSettings(
         putOpt("selectedProfileId", selectedProfileId)
         put("autoReconnect", autoReconnect)
         put("autoFailover", autoFailover)
+        put("killSwitch", killSwitch)
         put("shareVpnOnHotspot", shareVpnOnHotspot)
         put("bypassDomains", JSONArray().apply { bypassDomains.forEach { put(it.toJson()) } })
         put("bypassedPackages", JSONArray(bypassedPackages.toList()))
@@ -270,6 +289,7 @@ data class AppSettings(
                 selectedProfileId = j.optString("selectedProfileId").takeIf { it.isNotEmpty() },
                 autoReconnect = j.optBoolean("autoReconnect", true),
                 autoFailover = j.optBoolean("autoFailover", true),
+                killSwitch = j.optBoolean("killSwitch", false),
                 shareVpnOnHotspot = j.optBoolean("shareVpnOnHotspot", false),
                 bypassDomains = domains,
                 bypassedPackages = pkgs
