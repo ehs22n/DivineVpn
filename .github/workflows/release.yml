@@ -86,10 +86,16 @@ jobs:
           & $iscc "/DAppVersion=${{ needs.prepare.outputs.version }}" installer/DivineVpn.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
+      - name: Package Portable Windows Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/windows/* -DestinationPath dist/DivineVpn-win-x64.zip -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: dist/DivineVpn-Setup-win-x64.exe
+          path: |
+            dist/DivineVpn-Setup-win-x64.exe
+            dist/DivineVpn-win-x64.zip
 
   build-linux:
     needs: prepare

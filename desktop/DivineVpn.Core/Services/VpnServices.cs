@@ -395,8 +395,12 @@ public sealed class UpdateCheckService
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
                 var expectedToken = OperatingSystem.IsWindows() ? "win-x64" : (OperatingSystem.IsLinux() ? "linux-x64" : "");
-                string? fallbackUrl = null;
-                string? fallbackName = null;
+                var preferInstallerExe = OperatingSystem.IsWindows() &&
+                    File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+                string? exeUrl = null;
+                string? exeName = null;
+                string? archiveUrl = null;
+                string? archiveName = null;
                 foreach (var a in assets.EnumerateArray())
                 {
                     var name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
@@ -410,22 +414,31 @@ public sealed class UpdateCheckService
 
                     if (OperatingSystem.IsWindows() && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     {
-                        assetName = name;
-                        assetUrl = dl;
-                        break;
+                        exeName = name;
+                        exeUrl = dl;
                     }
 
                     if ((OperatingSystem.IsWindows() && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) ||
                         (OperatingSystem.IsLinux() && name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)))
                     {
-                        fallbackName = name;
-                        fallbackUrl = dl;
+                        archiveName = name;
+                        archiveUrl = dl;
                     }
                 }
-                if (assetUrl == null && fallbackUrl != null)
+                if (preferInstallerExe && exeUrl != null)
                 {
-                    assetName = fallbackName;
-                    assetUrl = fallbackUrl;
+                    assetName = exeName;
+                    assetUrl = exeUrl;
+                }
+                else if (archiveUrl != null)
+                {
+                    assetName = archiveName;
+                    assetUrl = archiveUrl;
+                }
+                else if (exeUrl != null)
+                {
+                    assetName = exeName;
+                    assetUrl = exeUrl;
                 }
             }
 
@@ -508,7 +521,10 @@ public sealed class UpdateCheckService
                 setlocal
                 timeout /t 2 /nobreak >nul
                 taskkill /F /IM sing-box.exe >nul 2>&1
-                "{downloadPath}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+                "{downloadPath}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="{cleanTarget}"
+                if exist "{cleanTarget}\DivineVpn.exe" (
+                    start "" "{cleanTarget}\DivineVpn.exe"
+                )
                 exit /b 0
                 """;
             await File.WriteAllTextAsync(scriptPath, exeScript, Encoding.ASCII, ct);

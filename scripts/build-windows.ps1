@@ -15,6 +15,11 @@ if (Test-Path $LegacyCoreDir) {
     Remove-Item $LegacyCoreDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$PortableZip = Join-Path $Root "dist\DivineVpn-win-x64.zip"
+if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
+Compress-Archive -Path (Join-Path $Out "*") -DestinationPath $PortableZip -Force
+Write-Host "Windows portable zip ready at: $PortableZip"
+
 $Iscc = $null
 $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
 if ($isccCmd) {
