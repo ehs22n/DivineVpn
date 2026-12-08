@@ -1,12 +1,14 @@
-# DivineVpn v1.1.7
+# DivineVpn v1.1.8
 
 ## What's New
-- **Cross-Platform Kill Switch (Off by Default, Saved in SQLite):**
-  - **Android:** Keeps the active TUN interface locked on unexpected tunnel drop/restart until you explicitly tap **Disconnect**, preventing IP leaks (plus shortcut to OS Always-On VPN & Block mode).
-  - **Windows & Linux Desktop:** Locks System Proxy (`127.0.0.1:<port>`) in Proxy mode and applies OS firewall rules (`netsh advfirewall` / `iptables`) in elevated TUN mode if the tunnel drops unexpectedly until **Disconnect**.
-- **Expanded Native `sing-box 1.14.7` Protocols (Android, Windows & Linux):**
-  - Added **OpenConnect** (`openconnect://` / `anyconnect://`), **SSH Tunnel** (`ssh://`), **AnyTLS** (`anytls://`), **ShadowTLS** (`shadowtls://`), and **Tailscale** (`tailscale://`) alongside **WireGuard**, **VLESS** (+ Reality), **VMess**, **Trojan**, **Shadowsocks**, **Hysteria2**, **TUIC**, **SOCKS5**, and **HTTP**.
-  - Full QR Code sharing/scanning and `sing-box` schema validation support across all platforms.
+- **DivineVpn-Exclusive Encrypted Configs & Subscriptions (`divine://v1.`):**
+  - Added cross-platform **AES-256-GCM** payload encryption/decryption (`DivineCodec`) across Desktop (`DivineVpn.Core`) and Android (`com.divinevpn.app`).
+  - Encrypted subscriptions and single `divine://v1.` links decrypt seamlessly inside DivineVpn while remaining unreadable to third-party VPN clients and browsers.
+  - Exported/copied `RawShareLink` values and QR shares from encrypted imports remain locked in `divine://v1.` format.
+- **Resilient Subscription Fetching (SNI DPI Fallback):**
+  - Added automatic direct-IP HTTPS fallback (while keeping strict TLS verification) in `SubscriptionService` (Desktop) and `AppRepository` (Android) when an ISP drops SNI-filtered domains during subscription refresh.
+- **Desktop Proxy-Mode Routing Fix:**
+  - Restricted `auto_detect_interface: true` in `SingBoxConfigGenerator` to `TUN` mode only, preventing outbound `i/o timeout` issues in System Proxy mode alongside virtual/secondary network adapters.
 
 ## Assets Included
 - **Android (Universal):** `DivineVpn-universal-release.apk`

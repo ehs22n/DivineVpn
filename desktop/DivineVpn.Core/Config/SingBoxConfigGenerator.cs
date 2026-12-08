@@ -336,7 +336,7 @@ public static class SingBoxConfigGenerator
             ["default_domain_resolver"] = "dns-direct"
         };
 
-        if (!androidMode)
+        if (!androidMode && settings.TunMode)
         {
             routeObj["auto_detect_interface"] = true;
         }

@@ -3,6 +3,7 @@ package com.divinevpn.app
 import com.divinevpn.app.config.SingBoxConfigGenerator
 import com.divinevpn.app.model.AppSettings
 import com.divinevpn.app.model.ProxyProtocol
+import com.divinevpn.app.parser.DivineCodec
 import com.divinevpn.app.parser.ShareLinkParser
 import com.divinevpn.app.parser.ShareLinkSerializer
 import org.json.JSONObject
@@ -47,5 +48,27 @@ class ProtocolSupportTest {
                 assertTrue(cfg.getJSONArray("outbounds").length() >= 2)
             }
         }
+    }
+
+    @Test
+    fun divinePayloadEncryptsDecryptsAndRejectsTampering() {
+        val raw = """
+            vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?flow=xtls-rprx-vision&security=reality&sni=cdn.jsdelivr.net&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd#Reality-Node
+            vless://11111111-2222-3333-4444-555555555555@cdn.example.com:443?type=ws&path=/ws&host=cdn.example.com&security=tls&sni=cdn.example.com#WS-CDN
+        """.trimIndent()
+
+        val encrypted = DivineCodec.encrypt(raw)
+        assertTrue(encrypted.startsWith(DivineCodec.PREFIX))
+        assertTrue(!encrypted.contains("vless://", ignoreCase = true))
+
+        val parsed = ShareLinkParser.parseMany(encrypted, "sub-1")
+        assertEquals(2, parsed.size)
+        assertEquals("Reality-Node", parsed[0].name)
+        assertEquals("WS-CDN", parsed[1].name)
+        assertTrue(parsed.all { it.rawShareLink.startsWith(DivineCodec.PREFIX) })
+
+        val tampered = encrypted.dropLast(4) + if (encrypted.endsWith("AAAA")) "BBBB" else "AAAA"
+        assertEquals(null, DivineCodec.tryDecrypt(tampered))
+        assertTrue(ShareLinkParser.parseMany(tampered).isEmpty())
     }
 }

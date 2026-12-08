@@ -467,6 +467,30 @@ public class ParserAndConfigTests
         }
     }
 
+    [Fact]
+    public void DivinePayloadEncryptsDecryptsAndRejectsTampering()
+    {
+        const string plainBatch = """
+            vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?flow=xtls-rprx-vision&security=reality&sni=cdn.jsdelivr.net&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd#Reality-Node
+            vless://11111111-2222-3333-4444-555555555555@cdn.example.com:443?type=ws&path=/ws&host=cdn.example.com&security=tls&sni=cdn.example.com#WS-CDN
+            """;
+
+        var encrypted = DivineCodec.Encrypt(plainBatch);
+        Assert.StartsWith(DivineCodec.Prefix, encrypted);
+        Assert.DoesNotContain("vless://", encrypted, StringComparison.OrdinalIgnoreCase);
+
+        var profiles = ShareLinkParser.ParseMany(encrypted, "sub-1");
+        Assert.Equal(2, profiles.Count);
+        Assert.Equal("Reality-Node", profiles[0].Name);
+        Assert.Equal("WS-CDN", profiles[1].Name);
+        Assert.All(profiles, p => Assert.StartsWith(DivineCodec.Prefix, p.RawShareLink));
+
+        // Tampered payload must fail decryption cleanly
+        var tampered = encrypted[..^4] + (encrypted.EndsWith("AAAA", StringComparison.Ordinal) ? "BBBB" : "AAAA");
+        Assert.False(DivineCodec.TryDecrypt(tampered, out _));
+        Assert.Empty(ShareLinkParser.ParseMany(tampered));
+    }
+
     private sealed class FakeProxyAdapter : ISystemProxyAdapter
     {
         public bool IsProxyActive { get; private set; }

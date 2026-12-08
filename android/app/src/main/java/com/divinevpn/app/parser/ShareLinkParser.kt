@@ -10,9 +10,25 @@ import java.util.Base64
 
 object ShareLinkParser {
 
-    fun parseMany(input: String, subscriptionId: String? = null): List<ServerProfile> {
+    fun parseMany(input: String, subscriptionId: String? = null): List<ServerProfile> =
+        parseManyInternal(input, subscriptionId, allowDivineEnvelope = true)
+
+    private fun parseManyInternal(
+        input: String,
+        subscriptionId: String?,
+        allowDivineEnvelope: Boolean
+    ): List<ServerProfile> {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return emptyList()
+
+        if (allowDivineEnvelope && DivineCodec.isDivinePayload(trimmed) && !trimmed.contains('\n')) {
+            val decrypted = DivineCodec.tryDecrypt(trimmed) ?: return emptyList()
+            return parseManyInternal(decrypted, subscriptionId, allowDivineEnvelope = false).map { p ->
+                if (p.rawShareLink.isNotBlank() && !DivineCodec.isDivinePayload(p.rawShareLink)) {
+                    p.copy(rawShareLink = DivineCodec.encrypt(p.rawShareLink))
+                } else p
+            }
+        }
 
         if (trimmed.contains("[Interface]", ignoreCase = true) &&
             trimmed.contains("[Peer]", ignoreCase = true)
@@ -44,9 +60,21 @@ object ShareLinkParser {
         return out
     }
 
-    fun parseSingleUri(uriText: String, subscriptionId: String? = null): ServerProfile? {
+    fun parseSingleUri(uriText: String, subscriptionId: String? = null): ServerProfile? =
+        parseSingleUriInternal(uriText, subscriptionId, allowDivineEnvelope = true)
+
+    private fun parseSingleUriInternal(
+        uriText: String,
+        subscriptionId: String?,
+        allowDivineEnvelope: Boolean
+    ): ServerProfile? {
         val line = uriText.trim()
         val lower = line.lowercase()
+        if (allowDivineEnvelope && DivineCodec.isDivinePayload(line)) {
+            val decrypted = DivineCodec.tryDecrypt(line) ?: return null
+            val inner = parseSingleUriInternal(decrypted, subscriptionId, allowDivineEnvelope = false) ?: return null
+            return inner.copy(rawShareLink = line)
+        }
         return try {
             val p = when {
                 lower.startsWith("vless://") -> parseVless(line)

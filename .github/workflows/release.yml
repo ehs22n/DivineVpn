@@ -141,11 +141,11 @@ jobs:
           chmod +x scripts/fetch-cores.sh
           ./scripts/fetch-cores.sh android
 
-      - name: Build Android APKs
+      - name: Run Android Unit Tests & Build Release APKs
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon \
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon \
             -PappVersionName="${{ needs.prepare.outputs.version }}" \
             -PappVersionCode="${{ needs.prepare.outputs.version_code }}"
           cd ..

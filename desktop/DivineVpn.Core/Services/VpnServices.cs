@@ -26,33 +26,56 @@ public sealed class SubscriptionService
     static SubscriptionService()
     {
         Http.DefaultRequestHeaders.UserAgent.ParseAdd("sing-box/1.14.7 DivineVpn/1.0");
+        Http.DefaultRequestHeaders.Add("X-Divine-Client", "1");
     }
 
     public async Task<SubscriptionFetchResult> FetchAsync(string url, string? existingId = null, string? customName = null, CancellationToken ct = default)
     {
-        using var resp = await Http.GetAsync(url.Trim(), ct);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync(ct);
-
-        var group = new SubscriptionGroup
+        var cleanUrl = url.Trim();
+        var uri = new Uri(cleanUrl);
+        HttpResponseMessage resp;
+        try
         {
-            Id = existingId ?? Guid.NewGuid().ToString("N"),
-            Url = url.Trim(),
-            Name = !string.IsNullOrWhiteSpace(customName) ? customName.Trim() : ExtractTitle(resp) ?? new Uri(url.Trim()).Host,
-            LastUpdated = DateTime.UtcNow
-        };
-
-        if (resp.Headers.TryGetValues("subscription-userinfo", out var infoVals))
+            resp = await Http.GetAsync(cleanUrl, ct);
+        }
+        catch (Exception) when (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && !IPAddress.TryParse(uri.Host, out _))
         {
-            var rawInfo = string.Join(";", infoVals);
-            group.UploadBytes = ParseInfoField(rawInfo, "upload");
-            group.DownloadBytes = ParseInfoField(rawInfo, "download");
-            group.TotalBytes = ParseInfoField(rawInfo, "total");
-            group.ExpireTimestamp = ParseInfoField(rawInfo, "expire");
+            // Fallback for SNI-based DPI blocks: connect directly to the resolved server IP (no blocked SNI) while preserving Host header.
+            var addrs = await Dns.GetHostAddressesAsync(uri.Host, ct);
+            var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                     ?? addrs.FirstOrDefault();
+            if (ip == null) throw;
+            var ipBuilder = new UriBuilder(uri) { Host = ip.ToString() };
+            using var req = new HttpRequestMessage(HttpMethod.Get, ipBuilder.Uri);
+            req.Headers.TryAddWithoutValidation("X-Forwarded-Host", uri.Host);
+            resp = await Http.SendAsync(req, ct);
         }
 
-        var profiles = ShareLinkParser.ParseMany(body, group.Id);
-        return new SubscriptionFetchResult { Group = group, Profiles = profiles };
+        using (resp)
+        {
+            resp.EnsureSuccessStatusCode();
+            var body = await resp.Content.ReadAsStringAsync(ct);
+
+            var group = new SubscriptionGroup
+            {
+                Id = existingId ?? Guid.NewGuid().ToString("N"),
+                Url = cleanUrl,
+                Name = !string.IsNullOrWhiteSpace(customName) ? customName.Trim() : ExtractTitle(resp) ?? uri.Host,
+                LastUpdated = DateTime.UtcNow
+            };
+
+            if (resp.Headers.TryGetValues("subscription-userinfo", out var infoVals))
+            {
+                var rawInfo = string.Join(";", infoVals);
+                group.UploadBytes = ParseInfoField(rawInfo, "upload");
+                group.DownloadBytes = ParseInfoField(rawInfo, "download");
+                group.TotalBytes = ParseInfoField(rawInfo, "total");
+                group.ExpireTimestamp = ParseInfoField(rawInfo, "expire");
+            }
+
+            var profiles = ShareLinkParser.ParseMany(body, group.Id);
+            return new SubscriptionFetchResult { Group = group, Profiles = profiles };
+        }
     }
 
     private static string? ExtractTitle(HttpResponseMessage resp)

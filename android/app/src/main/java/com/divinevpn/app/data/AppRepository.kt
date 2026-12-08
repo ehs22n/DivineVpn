@@ -56,13 +56,26 @@ class AppRepository(private val context: Context) {
     suspend fun fetchSubscription(url: String, customName: String? = null, existingId: String? = null): SubscriptionResult =
         withContext(Dispatchers.IO) {
             val cleanUrl = url.trim()
-            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 20000
-                setRequestProperty("User-Agent", "sing-box/1.14.7 DivineVpn-Android/1.0")
+            val parsedUrl = URL(cleanUrl)
+            val conn = try {
+                openSubscriptionConnection(cleanUrl, hostHeader = null).also {
+                    val c = it.responseCode
+                    if (c !in 200..299) throw IllegalStateException("HTTP $c")
+                }
+            } catch (primaryEx: Exception) {
+                if (!parsedUrl.protocol.equals("https", true)) throw primaryEx
+                val ip = runCatching {
+                    java.net.InetAddress.getAllByName(parsedUrl.host)
+                        .firstOrNull { it is Inet4Address }?.hostAddress
+                        ?: java.net.InetAddress.getByName(parsedUrl.host).hostAddress
+                }.getOrNull() ?: throw primaryEx
+                if (ip == parsedUrl.host) throw primaryEx
+                val ipUrl = URL(parsedUrl.protocol, ip, parsedUrl.port, parsedUrl.file).toString()
+                openSubscriptionConnection(ipUrl, hostHeader = null).also {
+                    val c = it.responseCode
+                    if (c !in 200..299) throw IllegalStateException("HTTP $c")
+                }
             }
-            val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val body = conn.inputStream.bufferedReader().readText()
 
             val headerTitle = conn.getHeaderField("profile-title")?.let { raw ->
@@ -76,7 +89,7 @@ class AppRepository(private val context: Context) {
             val groupId = existingId ?: java.util.UUID.randomUUID().toString().replace("-", "")
             val group = SubscriptionGroup(
                 id = groupId,
-                name = customName?.takeIf { it.isNotBlank() } ?: headerTitle ?: URL(cleanUrl).host,
+                name = customName?.takeIf { it.isNotBlank() } ?: headerTitle ?: parsedUrl.host,
                 url = cleanUrl,
                 lastUpdatedMs = System.currentTimeMillis(),
                 uploadBytes = parseInfo(userInfo, "upload"),
@@ -85,6 +98,17 @@ class AppRepository(private val context: Context) {
             )
             val parsed = ShareLinkParser.parseMany(body, groupId)
             SubscriptionResult(group, parsed)
+        }
+
+    private fun openSubscriptionConnection(targetUrl: String, hostHeader: String?): HttpURLConnection =
+        (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("User-Agent", "sing-box/1.14.7 DivineVpn-Android/1.0")
+            setRequestProperty("X-Divine-Client", "1")
+            if (!hostHeader.isNullOrBlank()) {
+                setRequestProperty("Host", hostHeader)
+            }
         }
 
     suspend fun tcpPing(host: String, port: Int, timeoutMs: Int = 3000): Int = withContext(Dispatchers.IO) {
