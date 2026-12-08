@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -58,6 +59,8 @@ import com.divinevpn.app.engine.VpnEngineController
 import com.divinevpn.app.model.*
 import com.divinevpn.app.parser.QrCodeCodec
 import com.divinevpn.app.parser.ShareLinkSerializer
+import com.divinevpn.app.vpn.StartupIssue
+import com.divinevpn.app.vpn.StartupIssueSeverity
 import com.divinevpn.app.vpn.VpnRuntimeState
 
 private val BgCanvas = Color(0xFFF6F8FA)
@@ -90,7 +93,16 @@ fun MainScreen(
     if (!uiState.isInitialized) {
         SplashScreenView(
             version = uiState.currentVersion,
-            statusText = uiState.splashStatus
+            statusText = uiState.splashStatus,
+            startupBlocking = uiState.startupBlocking,
+            startupIssues = uiState.startupIssues,
+            onRecheck = { controller.recheckStartupDiagnostics() },
+            onContinueAnyway = { controller.continuePastStartupIssues() },
+            onOpenVpnSettings = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
         )
         return
     }
@@ -1762,11 +1774,19 @@ private fun QrCodeDialog(profile: ServerProfile, onDismiss: () -> Unit) {
 @Composable
 private fun SplashScreenView(
     version: String,
-    statusText: String
+    statusText: String,
+    startupBlocking: Boolean,
+    startupIssues: List<StartupIssue>,
+    onRecheck: () -> Unit,
+    onContinueAnyway: () -> Unit,
+    onOpenVpnSettings: () -> Unit
 ) {
     Surface(color = BgCanvas, modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -1779,14 +1799,82 @@ private fun SplashScreenView(
             Text("DivineVpn", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             Spacer(Modifier.height(4.dp))
             Text("v$version · sing-box 1.14.7", color = InkMuted, fontSize = 12.sp, style = MonoStyle)
-            Spacer(Modifier.height(28.dp))
-            LinearProgressIndicator(
-                modifier = Modifier.width(220.dp),
-                color = SignalBlue,
-                trackColor = BorderHairline
-            )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(24.dp))
+            if (!startupBlocking) {
+                LinearProgressIndicator(
+                    modifier = Modifier.width(220.dp),
+                    color = SignalBlue,
+                    trackColor = BorderHairline
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Text(statusText, color = InkSecondary, fontSize = 12.sp, style = MonoStyle)
+
+            if (startupBlocking && startupIssues.isNotEmpty()) {
+                val hasError = startupIssues.any { it.severity == StartupIssueSeverity.ERROR }
+                Spacer(Modifier.height(20.dp))
+                Surface(
+                    color = if (hasError) Color(0xFFFEF2F2) else Color(0xFFFFFBEB),
+                    border = BorderStroke(1.dp, if (hasError) Color(0xFFFCA5A5) else Color(0xFFFCD34D)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (hasError) "VPN Conflict / Startup Error" else "Environment Warning",
+                            color = if (hasError) Color(0xFF991B1B) else Color(0xFF92400E),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        startupIssues.forEach { issue ->
+                            val isErr = issue.severity == StartupIssueSeverity.ERROR
+                            Surface(
+                                color = Color.White,
+                                border = BorderStroke(1.dp, if (isErr) Color(0xFFFECACA) else Color(0xFFFDE68A)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "${if (isErr) "[ERROR]" else "[WARN]"} ${issue.title}",
+                                        color = if (isErr) Color(0xFFB91C1C) else Color(0xFFB45309),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp
+                                    )
+                                    Text(issue.detail, color = InkSecondary, fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRecheck,
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalBlue),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Re-check", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (startupIssues.any { it.code == "EXTERNAL_VPN_ACTIVE" }) {
+                                OutlinedButton(
+                                    onClick = onOpenVpnSettings,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("VPN Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = onContinueAnyway,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Continue Anyway", color = InkSecondary)
+                        }
+                    }
+                }
+            }
         }
     }
 }

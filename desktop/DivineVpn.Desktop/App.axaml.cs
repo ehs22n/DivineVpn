@@ -46,7 +46,26 @@ public partial class App : Application
             var progress = new Progress<string>(msg => splash.SetStatus(msg));
             await engine.InitializeAsync(progress);
 
+            var startupReport = engine.LastStartupCheck;
+            if (startupReport is { HasAnyIssues: true })
+            {
+                var decision = await splash.ShowStartupIssuesAndWaitAsync(
+                    startupReport,
+                    () => Task.Run(() => engine.RunStartupChecks()));
+
+                if (decision == SplashDecision.Exit)
+                {
+                    splash.Close();
+                    desktop.Shutdown();
+                    return;
+                }
+            }
+
             _vm = new MainViewModel(engine);
+            if (engine.LastStartupCheck is { HasAnyIssues: true } activeReport)
+            {
+                _vm.StatusMessage = $"Warning: {string.Join(" | ", activeReport.Issues.Select(i => i.Title))}";
+            }
             _mainWindow = new MainWindow { DataContext = _vm };
             if (appIcon != null) _mainWindow.Icon = appIcon;
             desktop.MainWindow = _mainWindow;

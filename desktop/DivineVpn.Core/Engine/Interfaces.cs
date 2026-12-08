@@ -1,4 +1,5 @@
 using DivineVpn.Core.Models;
+using DivineVpn.Core.Services;
 
 namespace DivineVpn.Core.Engine;
 
@@ -59,8 +60,10 @@ public interface IVpnEngineController : IDisposable
 
     string CurrentVersion { get; }
     UpdateInfo? AvailableUpdate { get; }
+    StartupCheckReport? LastStartupCheck { get; }
 
     Task InitializeAsync(IProgress<string>? splashProgress = null, CancellationToken ct = default);
+    StartupCheckReport RunStartupChecks();
     Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken ct = default);
     Task<(bool ShouldShutdown, string Message)> DownloadAndApplyUpdateAsync(IProgress<string>? progress = null, CancellationToken ct = default);
     void OpenUpdatePage();

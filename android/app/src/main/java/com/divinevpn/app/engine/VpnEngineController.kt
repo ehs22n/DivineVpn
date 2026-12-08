@@ -14,6 +14,9 @@ import com.divinevpn.app.model.*
 import com.divinevpn.app.parser.BypassInputNormalizer
 import com.divinevpn.app.parser.ShareLinkParser
 import com.divinevpn.app.vpn.DivineVpnService
+import com.divinevpn.app.vpn.StartupCheckReport
+import com.divinevpn.app.vpn.StartupDiagnostics
+import com.divinevpn.app.vpn.StartupIssue
 import com.divinevpn.app.vpn.VpnRuntimeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +31,8 @@ import kotlinx.coroutines.withContext
 data class EngineUiState(
     val isInitialized: Boolean = false,
     val splashStatus: String = "Starting DivineVpn…",
+    val startupIssues: List<StartupIssue> = emptyList(),
+    val startupBlocking: Boolean = false,
     val currentVersion: String = BuildConfig.VERSION_NAME,
     val availableUpdate: AppUpdateInfo? = null,
     val settings: AppSettings = AppSettings(),
@@ -98,21 +103,79 @@ class VpnEngineController(private val appContext: Context) {
                 subscriptions = sub,
                 configPreviewJson = preview,
                 shareLanIps = lanIps,
-                splashStatus = "Checking GitHub releases for updates…"
+                splashStatus = "Checking active VPNs & network status…"
             )
 
+            val startupReport: StartupCheckReport = withContext(Dispatchers.IO) {
+                StartupDiagnostics.inspect(appContext)
+            }
+
+            _uiState.value = _uiState.value.copy(splashStatus = "Checking GitHub releases for updates…")
             val update = UpdateChecker.checkForUpdate()
             if (update != null) hasCompletedUpdateCheck = true
             val available = if (update?.isUpdateAvailable == true) update else null
 
+            if (startupReport.shouldPauseSplash) {
+                _uiState.value = _uiState.value.copy(
+                    isInitialized = false,
+                    availableUpdate = available,
+                    startupIssues = startupReport.issues,
+                    startupBlocking = true,
+                    splashStatus = if (startupReport.hasBlockingErrors)
+                        "Conflicting VPN detected — disable other VPNs and tap Re-check."
+                    else
+                        "Network check found issues — review below or continue."
+                )
+                return@launch
+            }
+
             delay(250)
             _uiState.value = _uiState.value.copy(
                 isInitialized = true,
+                startupIssues = startupReport.issues,
+                startupBlocking = false,
                 availableUpdate = available,
                 splashStatus = "Ready",
                 bannerMessage = available?.let { "Update v${it.latestVersion} available on GitHub Releases." }
             )
         }
+    }
+
+    fun recheckStartupDiagnostics() {
+        scope.launch {
+            _uiState.value = _uiState.value.copy(
+                startupBlocking = false,
+                splashStatus = "Re-checking active VPNs & network status…"
+            )
+            val report = withContext(Dispatchers.IO) { StartupDiagnostics.inspect(appContext) }
+            if (report.shouldPauseSplash) {
+                _uiState.value = _uiState.value.copy(
+                    startupIssues = report.issues,
+                    startupBlocking = true,
+                    splashStatus = if (report.hasBlockingErrors)
+                        "Conflicting VPN still active — disable it and tap Re-check."
+                    else
+                        "Network issue still detected — review below or continue."
+                )
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isInitialized = true,
+                    startupIssues = report.issues,
+                    startupBlocking = false,
+                    splashStatus = "Ready"
+                )
+            }
+        }
+    }
+
+    fun continuePastStartupIssues() {
+        val summary = _uiState.value.startupIssues.joinToString(" | ") { it.title }
+        _uiState.value = _uiState.value.copy(
+            isInitialized = true,
+            startupBlocking = false,
+            splashStatus = "Ready",
+            bannerMessage = summary.takeIf { it.isNotBlank() }?.let { "Warning: $it" }
+        )
     }
 
     fun checkForUpdatesManual() {

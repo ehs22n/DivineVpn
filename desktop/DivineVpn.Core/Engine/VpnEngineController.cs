@@ -82,6 +82,7 @@ public sealed class VpnEngineController : IVpnEngineController
 
     public string CurrentVersion => UpdateCheckService.GetCurrentAppVersion();
     public UpdateInfo? AvailableUpdate => _availableUpdate;
+    public StartupCheckReport? LastStartupCheck { get; private set; }
 
     public async Task InitializeAsync(IProgress<string>? splashProgress = null, CancellationToken ct = default)
     {
@@ -97,10 +98,19 @@ public sealed class VpnEngineController : IVpnEngineController
         RefreshPreviewConfig();
         DataChanged?.Invoke();
 
+        splashProgress?.Report("Checking active VPNs, proxy & network health…");
+        LastStartupCheck = await Task.Run(() => StartupDiagnosticsService.RunChecks(_state.Settings, _coreRunner), ct);
+
         splashProgress?.Report("Checking GitHub releases for updates…");
         await CheckForUpdatesAsync(ct);
 
         splashProgress?.Report("Ready");
+    }
+
+    public StartupCheckReport RunStartupChecks()
+    {
+        LastStartupCheck = StartupDiagnosticsService.RunChecks(_state.Settings, _coreRunner);
+        return LastStartupCheck;
     }
 
     public async Task<UpdateInfo?> CheckForUpdatesAsync(CancellationToken ct = default)

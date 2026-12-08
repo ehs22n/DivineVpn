@@ -1,14 +1,12 @@
-# DivineVpn v1.1.8
+# DivineVpn v1.1.9
 
 ## What's New
-- **DivineVpn-Exclusive Encrypted Configs & Subscriptions (`divine://v1.`):**
-  - Added cross-platform **AES-256-GCM** payload encryption/decryption (`DivineCodec`) across Desktop (`DivineVpn.Core`) and Android (`com.divinevpn.app`).
-  - Encrypted subscriptions and single `divine://v1.` links decrypt seamlessly inside DivineVpn while remaining unreadable to third-party VPN clients and browsers.
-  - Exported/copied `RawShareLink` values and QR shares from encrypted imports remain locked in `divine://v1.` format.
-- **Resilient Subscription Fetching (SNI DPI Fallback):**
-  - Added automatic direct-IP HTTPS fallback (while keeping strict TLS verification) in `SubscriptionService` (Desktop) and `AppRepository` (Android) when an ISP drops SNI-filtered domains during subscription refresh.
-- **Desktop Proxy-Mode Routing Fix:**
-  - Restricted `auto_detect_interface: true` in `SingBoxConfigGenerator` to `TUN` mode only, preventing outbound `i/o timeout` issues in System Proxy mode alongside virtual/secondary network adapters.
+- **Splash Screen VPN Conflict & Environment Health Checks (Desktop & Android):**
+  - Detects active external/conflicting VPN adapters and processes (e.g., WireGuard, OpenVPN, HydraTunnel, v2rayN, Hiddify, Clash, Nekobox, Android `TRANSPORT_VPN`) during Splash startup before entering the app.
+  - Checks external system proxy overrides, physical internet availability, local proxy/API port conflicts (`19090` / `10808`), and missing `sing-box` core binary on Desktop, as well as internet connectivity and battery optimization status on Android.
+  - Pauses on an interactive Splash alert card with **Re-check**, **VPN Settings** (Android), **Continue Anyway**, and **Exit** (Desktop) actions when conflicts or network issues are detected.
+- **Includes all `v1.1.8` features:**
+  - `divine://v1.` AES-256-GCM exclusive config & subscription encryption, SNI-filter direct-IP subscription fallback, and Desktop Proxy-mode `auto_detect_interface` fix.
 
 ## Assets Included
 - **Android (Universal):** `DivineVpn-universal-release.apk`

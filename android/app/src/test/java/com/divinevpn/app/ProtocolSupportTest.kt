@@ -6,6 +6,10 @@ import com.divinevpn.app.model.ProxyProtocol
 import com.divinevpn.app.parser.DivineCodec
 import com.divinevpn.app.parser.ShareLinkParser
 import com.divinevpn.app.parser.ShareLinkSerializer
+import com.divinevpn.app.vpn.StartupCheckReport
+import com.divinevpn.app.vpn.StartupDiagnostics
+import com.divinevpn.app.vpn.StartupIssue
+import com.divinevpn.app.vpn.StartupIssueSeverity
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,5 +74,26 @@ class ProtocolSupportTest {
         val tampered = encrypted.dropLast(4) + if (encrypted.endsWith("AAAA")) "BBBB" else "AAAA"
         assertEquals(null, DivineCodec.tryDecrypt(tampered))
         assertTrue(ShareLinkParser.parseMany(tampered).isEmpty())
+    }
+
+    @Test
+    fun startupDiagnosticsIdentifiesVpnInterfacesAndBlockingReports() {
+        assertTrue(StartupDiagnostics.isVpnInterfaceName("tun0"))
+        assertTrue(StartupDiagnostics.isVpnInterfaceName("wg0"))
+        assertTrue(StartupDiagnostics.isVpnInterfaceName("ppp0"))
+        assertTrue(!StartupDiagnostics.isVpnInterfaceName("wlan0"))
+        assertTrue(!StartupDiagnostics.isVpnInterfaceName("eth0"))
+
+        val errReport = StartupCheckReport(
+            listOf(StartupIssue("EXTERNAL_VPN_ACTIVE", StartupIssueSeverity.ERROR, "Conflict", "Other VPN"))
+        )
+        assertTrue(errReport.hasBlockingErrors)
+        assertTrue(errReport.shouldPauseSplash)
+
+        val batteryOnly = StartupCheckReport(
+            listOf(StartupIssue("BATTERY_OPTIMIZED", StartupIssueSeverity.WARNING, "Battery", "Optimize"))
+        )
+        assertTrue(!batteryOnly.hasBlockingErrors)
+        assertTrue(!batteryOnly.shouldPauseSplash)
     }
 }

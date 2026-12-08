@@ -491,6 +491,24 @@ public class ParserAndConfigTests
         Assert.Empty(ShareLinkParser.ParseMany(tampered));
     }
 
+    [Fact]
+    public void StartupDiagnosticsDetectsVpnAdaptersAndConflictingProcessesCorrectly()
+    {
+        Assert.True(StartupDiagnosticsService.IsVpnAdapterDescriptor(
+            "FSVpnSDK-HydraTunnel", "Hydra Tunnel Driver", System.Net.NetworkInformation.NetworkInterfaceType.Tunnel));
+        Assert.True(StartupDiagnosticsService.IsVpnAdapterDescriptor(
+            "wg-client", "WireGuard Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Unknown));
+        Assert.False(StartupDiagnosticsService.IsVpnAdapterDescriptor(
+            "vEthernet (WSL (Hyper-V firewall))", "Hyper-V Virtual Ethernet Adapter", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet));
+        Assert.False(StartupDiagnosticsService.IsVpnAdapterDescriptor(
+            "Ethernet", "Realtek PCIe GbE Family Controller", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet));
+
+        Assert.True(StartupDiagnosticsService.IsConflictingProcessName("v2rayN"));
+        Assert.True(StartupDiagnosticsService.IsConflictingProcessName("hiddify"));
+        Assert.False(StartupDiagnosticsService.IsConflictingProcessName("DivineVpn"));
+        Assert.False(StartupDiagnosticsService.IsConflictingProcessName("chrome"));
+    }
+
     private sealed class FakeProxyAdapter : ISystemProxyAdapter
     {
         public bool IsProxyActive { get; private set; }

@@ -2,7 +2,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DivineVpn.Desktop.Views.SplashWindow"
         Title="DivineVpn"
-        Width="460" Height="280"
+        Width="520"
+        SizeToContent="Height"
+        MinHeight="280"
         CanResize="False"
         SystemDecorations="None"
         TransparencyLevelHint="Transparent"
@@ -11,23 +13,44 @@
 
   <Border Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="16" Margin="14"
           BoxShadow="0 8 28 0 #0F172A1A">
-    <Grid RowDefinitions="*,Auto" Margin="28,26">
+    <StackPanel Margin="28,24" Spacing="18">
 
-      <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14">
-        <Image Source="avares://DivineVpn/Assets/divine-logo.png" Width="68" Height="68" HorizontalAlignment="Center" RenderOptions.BitmapInterpolationMode="HighQuality"/>
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">
+        <Image Source="avares://DivineVpn/Assets/divine-logo.png" Width="64" Height="64" HorizontalAlignment="Center" RenderOptions.BitmapInterpolationMode="HighQuality"/>
         <StackPanel Spacing="4" HorizontalAlignment="Center">
           <TextBlock Text="DivineVpn" FontSize="22" FontWeight="Bold" Foreground="#0F172A" HorizontalAlignment="Center"/>
-          <TextBlock Name="VersionText" Text="v1.0.0 · sing-box 1.14.7" FontSize="12"
+          <TextBlock Name="VersionText" Text="v1.1.8 · sing-box 1.14.7" FontSize="12"
                      FontFamily="Consolas,Monospace" Foreground="#64748B" HorizontalAlignment="Center"/>
         </StackPanel>
       </StackPanel>
 
-      <StackPanel Grid.Row="1" Spacing="8">
-        <ProgressBar IsIndeterminate="True" Height="4" Foreground="#0284C7" Background="#E2E8F0"/>
+      <StackPanel Name="ProgressPanel" Spacing="8">
+        <ProgressBar Name="BusyBar" IsIndeterminate="True" Height="4" Foreground="#0284C7" Background="#E2E8F0"/>
         <TextBlock Name="StatusText" Text="Starting DivineVpn…" FontSize="12"
-                   FontFamily="Consolas,Monospace" Foreground="#475569" HorizontalAlignment="Center"/>
+                   FontFamily="Consolas,Monospace" Foreground="#475569" HorizontalAlignment="Center"
+                   TextWrapping="Wrap" TextAlignment="Center"/>
       </StackPanel>
 
-    </Grid>
+      <Border Name="IssuesPanel" IsVisible="False" Background="#FEF2F2" BorderBrush="#FCA5A5" BorderThickness="1" CornerRadius="10" Padding="14">
+        <StackPanel Spacing="10">
+          <TextBlock Name="IssuesHeader" Text="Startup Conflict Detected" FontSize="13.5" FontWeight="Bold" Foreground="#991B1B"/>
+          <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto">
+            <StackPanel Name="IssuesList" Spacing="8"/>
+          </ScrollViewer>
+          <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+            <Button Name="RecheckBtn" Grid.Column="0" Content="Re-check" HorizontalAlignment="Left"
+                    Background="#0284C7" Foreground="#FFFFFF" FontWeight="SemiBold"
+                    Padding="14,7" CornerRadius="8"/>
+            <Button Name="ContinueBtn" Grid.Column="1" Content="Continue Anyway" Margin="0,0,8,0"
+                    Background="#FFFFFF" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1"
+                    Padding="12,7" CornerRadius="8"/>
+            <Button Name="ExitBtn" Grid.Column="2" Content="Exit"
+                    Background="#DC2626" Foreground="#FFFFFF" FontWeight="SemiBold"
+                    Padding="12,7" CornerRadius="8"/>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
   </Border>
 </Window>
