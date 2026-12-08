@@ -712,6 +712,12 @@ public sealed class VpnEngineController : IVpnEngineController
                 await Task.Delay(1500);
                 if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
                 var d = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 5000);
+                if (d <= 0 && !_userRequestedDisconnect && _connectionState == VpnConnectionState.Connected)
+                {
+                    await Task.Delay(1200);
+                    if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+                    d = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 5000);
+                }
                 if (d > 0)
                 {
                     _telemetry.LatencyMs = d;

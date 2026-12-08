@@ -1,15 +1,10 @@
-# DivineVpn v1.2.1
+# DivineVpn v1.2.2
 
-### Windows Installer, Auto-Updater & Release Packaging Fixes
+### Windows connection no longer drops immediately after connect
 
-- **Fixed Windows Installer (`DivineVpn-Setup-win-x64.exe`)**
-  - Added `PrivilegesRequiredOverridesAllowed=dialog` so standard (non-admin) users can install per-user into `%LocalAppData%\Programs\DivineVpn` cleanly instead of failing UAC/admin checks.
-  - Guarded Windows Firewall setup in `[Run]` with `Check: IsAdminInstallMode` so per-user installs never fail on `netsh`.
-  - Added `shellexec` flag to post-install launch (`{app}\DivineVpn.exe`) so Inno Setup launches the elevated `requireAdministrator` app cleanly without `CreateProcess` Error 740.
+- **Fixed desktop health checks aborting a live tunnel**
+  - The Clash delay probe is allowed to finish (the HTTP client no longer cancels a 5s sing-box test at 4s).
+  - The first post-connect probe is retried once before failover, matching Android.
+  - A stopped sing-box process from the previous attempt no longer counts as an unexpected exit of the new tunnel.
 
-- **Fixed In-App Auto-Updater on Windows**
-  - Smart asset matching: installed builds (`unins000.exe` present) auto-update via `DivineVpn-Setup-win-x64.exe` with `/DIR="{cleanTarget}"` and automatically relaunch `DivineVpn.exe` after `/VERYSILENT` completion.
-  - Portable builds continue updating cleanly via `DivineVpn-win-x64.zip`.
-
-- **Restored Portable Windows Build Alongside Installer**
-  - Release workflow now publishes both `DivineVpn-Setup-win-x64.exe` (installer) and `DivineVpn-win-x64.zip` (portable), alongside Linux (`DivineVpn-linux-x64.tar.gz`) and Android APKs.
+- **Version 1.2.2** across Windows, Linux, and Android (`versionCode` 10202).

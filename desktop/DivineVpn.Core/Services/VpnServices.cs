@@ -278,14 +278,15 @@ public sealed class TrafficSnapshot
 
 public sealed class ClashApiClient
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(4) };
+    // sing-box holds the delay call open until the probe finishes. A 4s client
+    // timeout aborts a 5s probe and the desktop watchdog treats that as a dead tunnel.
+    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
 
     public async Task<bool> IsReadyAsync(int clashPort, CancellationToken ct = default)
     {
         try
         {
-            using var resp = await _http.GetAsync($"http://127.0.0.1:{clashPort}/version", ct);
-            return resp.IsSuccessStatusCode;
+            return await SendOkAsync(HttpMethod.Get, $"http://127.0.0.1:{clashPort}/version", 2000, ct);
         }
         catch { return false; }
     }
@@ -295,7 +296,8 @@ public sealed class ClashApiClient
         try
         {
             var url = $"http://127.0.0.1:{clashPort}/proxies/{Uri.EscapeDataString(tag)}/delay?timeout={timeoutMs}&url=http://connectivitycheck.gstatic.com/generate_204";
-            var json = await _http.GetStringAsync(url, ct);
+            var json = await GetStringAsync(url, timeoutMs + 2500, ct);
+            if (string.IsNullOrWhiteSpace(json)) return -1;
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("delay", out var delayEl) && delayEl.TryGetInt32(out var ms))
                 return ms;
@@ -308,8 +310,7 @@ public sealed class ClashApiClient
     {
         try
         {
-            using var resp = await _http.DeleteAsync($"http://127.0.0.1:{clashPort}/connections", ct);
-            return resp.IsSuccessStatusCode;
+            return await SendOkAsync(HttpMethod.Delete, $"http://127.0.0.1:{clashPort}/connections", 3000, ct);
         }
         catch { return false; }
     }
@@ -318,7 +319,8 @@ public sealed class ClashApiClient
     {
         try
         {
-            var connJson = await _http.GetStringAsync($"http://127.0.0.1:{clashPort}/connections", ct);
+            var connJson = await GetStringAsync($"http://127.0.0.1:{clashPort}/connections", 3000, ct);
+            if (string.IsNullOrWhiteSpace(connJson)) return null;
             using var doc = JsonDocument.Parse(connJson);
             var root = doc.RootElement;
             long upTotal = root.TryGetProperty("uploadTotal", out var u) ? u.GetInt64() : 0;
@@ -335,6 +337,24 @@ public sealed class ClashApiClient
             };
         }
         catch { return null; }
+    }
+
+    private async Task<string?> GetStringAsync(string url, int timeoutMs, CancellationToken ct)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(Math.Max(1000, timeoutMs));
+        using var resp = await _http.GetAsync(url, timeoutCts.Token);
+        if (!resp.IsSuccessStatusCode) return null;
+        return await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+    }
+
+    private async Task<bool> SendOkAsync(HttpMethod method, string url, int timeoutMs, CancellationToken ct)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(Math.Max(1000, timeoutMs));
+        using var req = new HttpRequestMessage(method, url);
+        using var resp = await _http.SendAsync(req, timeoutCts.Token);
+        return resp.IsSuccessStatusCode;
     }
 }
 

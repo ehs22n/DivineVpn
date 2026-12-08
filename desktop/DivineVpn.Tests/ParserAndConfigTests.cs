@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using DivineVpn.Core.Config;
@@ -507,6 +508,44 @@ public class ParserAndConfigTests
         Assert.True(StartupDiagnosticsService.IsConflictingProcessName("hiddify"));
         Assert.False(StartupDiagnosticsService.IsConflictingProcessName("DivineVpn"));
         Assert.False(StartupDiagnosticsService.IsConflictingProcessName("chrome"));
+    }
+
+    [Fact]
+    public async Task ClashDelayProbeWaitsForSlowSuccessfulResponse()
+    {
+        int port;
+        using (var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+        }
+
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            var ctx = await listener.GetContextAsync();
+            await Task.Delay(4500);
+            var bytes = Encoding.UTF8.GetBytes("{\"delay\":120}");
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/json";
+            ctx.Response.ContentLength64 = bytes.Length;
+            await ctx.Response.OutputStream.WriteAsync(bytes);
+            ctx.Response.OutputStream.Close();
+        });
+
+        try
+        {
+            var delay = await new ClashApiClient().TestProxyDelayAsync(port, timeoutMs: 5000);
+            Assert.Equal(120, delay);
+        }
+        finally
+        {
+            listener.Stop();
+            await server;
+        }
     }
 
     private sealed class FakeProxyAdapter : ISystemProxyAdapter

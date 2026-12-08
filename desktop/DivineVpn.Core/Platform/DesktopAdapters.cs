@@ -452,7 +452,14 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
     {
         lock (_lock) { _process = proc; }
         proc.EnableRaisingEvents = true;
-        proc.Exited += (_, _) => Exited?.Invoke(proc.ExitCode);
+        proc.Exited += (_, _) =>
+        {
+            lock (_lock)
+            {
+                if (!ReferenceEquals(_process, proc)) return;
+            }
+            Exited?.Invoke(proc.ExitCode);
+        };
 
         if (redirectOutput)
         {
