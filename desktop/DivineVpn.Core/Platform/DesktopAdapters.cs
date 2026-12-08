@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.NetworkInformation;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using DivineVpn.Core.Engine;
 using DivineVpn.Core.Models;
@@ -163,7 +165,7 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
         catch { return false; }
     }
 
-    private static void TryRun(string file, string args)
+    internal static void TryRun(string file, string args)
     {
         try
         {
@@ -200,17 +202,29 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
         _storage = storage;
     }
 
+    private string? _verifiedCorePath;
+
     public string? FindCoreExecutable()
     {
+        if (!string.IsNullOrWhiteSpace(_verifiedCorePath) && File.Exists(_verifiedCorePath))
+            return _verifiedCorePath;
+
         var exeName = OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box";
+        var extracted = TryEnsureEmbeddedCore(exeName);
+        if (!string.IsNullOrWhiteSpace(extracted) && File.Exists(extracted))
+        {
+            _verifiedCorePath = extracted;
+            return extracted;
+        }
+
         var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
         var rid = OperatingSystem.IsWindows() ? $"win-{arch}" : (OperatingSystem.IsLinux() ? $"linux-{arch}" : $"other-{arch}");
 
         var candidates = new[]
         {
+            Path.Combine(_storage.DataDirectory, "core", exeName),
             Path.Combine(AppContext.BaseDirectory, exeName),
             Path.Combine(AppContext.BaseDirectory, "core", exeName),
-            Path.Combine(_storage.DataDirectory, "core", exeName),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "core-bin", rid, exeName)),
             Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "core-bin", rid, exeName)),
             Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "core-bin", rid, exeName))
@@ -221,10 +235,104 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             if (File.Exists(path))
             {
                 EnsureLinuxExecutable(path);
+                EnsureWindowsCoreReady(path);
+                _verifiedCorePath = path;
                 return path;
             }
         }
         return null;
+    }
+
+    private string? TryEnsureEmbeddedCore(string exeName)
+    {
+        var resourceName = $"DivineVpn.EmbeddedCore.{exeName}";
+        Assembly? sourceAsm = null;
+        var entry = Assembly.GetEntryAssembly();
+        if (entry != null && entry.GetManifestResourceInfo(resourceName) != null)
+        {
+            sourceAsm = entry;
+        }
+        else
+        {
+            sourceAsm = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => a.GetManifestResourceInfo(resourceName) != null);
+        }
+        if (sourceAsm == null) return null;
+
+        try
+        {
+            var coreDir = Path.Combine(_storage.DataDirectory, "core");
+            Directory.CreateDirectory(coreDir);
+            var targetPath = Path.Combine(coreDir, exeName);
+            var hashMarkerPath = targetPath + ".sha256";
+
+            using var resStream = sourceAsm.GetManifestResourceStream(resourceName);
+            if (resStream == null) return null;
+
+            string expectedHash;
+            using (var sha = SHA256.Create())
+            {
+                expectedHash = Convert.ToHexString(sha.ComputeHash(resStream));
+            }
+
+            bool needsExtract = !File.Exists(targetPath) ||
+                                !File.Exists(hashMarkerPath) ||
+                                !string.Equals(File.ReadAllText(hashMarkerPath).Trim(), expectedHash, StringComparison.OrdinalIgnoreCase);
+
+            if (needsExtract)
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    DesktopSystemProxyAdapter.TryRun("taskkill", $"/F /IM {exeName}");
+                }
+                resStream.Position = 0;
+                using (var fs = File.Create(targetPath))
+                {
+                    resStream.CopyTo(fs);
+                }
+                File.WriteAllText(hashMarkerPath, expectedHash);
+            }
+
+            EnsureLinuxExecutable(targetPath);
+            EnsureWindowsCoreReady(targetPath);
+            return targetPath;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteFileW(string lpFileName);
+
+    private static void EnsureWindowsCoreReady(string exePath)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try { DeleteFileW(exePath + ":Zone.Identifier"); } catch { }
+        if (!IsWindowsAdministrator()) return;
+
+        // Add one-time Windows Defender Firewall rule so sing-box never triggers interactive prompts.
+        try
+        {
+            using var check = Process.Start(new ProcessStartInfo("netsh", "advfirewall firewall show rule name=\"DivineVpn sing-box Core\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            var outText = check?.StandardOutput.ReadToEnd() ?? string.Empty;
+            check?.WaitForExit(1500);
+            if (check?.ExitCode != 0 || !outText.Contains(exePath, StringComparison.OrdinalIgnoreCase))
+            {
+                DesktopSystemProxyAdapter.TryRun("netsh", "advfirewall firewall delete rule name=\"DivineVpn sing-box Core\"");
+                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"DivineVpn sing-box Core\" dir=in action=allow program=\"{exePath}\" enable=yes profile=any");
+                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"DivineVpn sing-box Core\" dir=out action=allow program=\"{exePath}\" enable=yes profile=any");
+            }
+        }
+        catch { }
     }
 
     public async Task<string> DownloadCoreAsync(Action<string>? progress = null, CancellationToken ct = default)

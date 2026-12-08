@@ -1,14 +1,15 @@
-# DivineVpn v1.1.9
+# DivineVpn v1.2.0
 
-## What's New
-- **Splash Screen VPN Conflict & Environment Health Checks (Desktop & Android):**
-  - Detects active external/conflicting VPN adapters and processes (e.g., WireGuard, OpenVPN, HydraTunnel, v2rayN, Hiddify, Clash, Nekobox, Android `TRANSPORT_VPN`) during Splash startup before entering the app.
-  - Checks external system proxy overrides, physical internet availability, local proxy/API port conflicts (`19090` / `10808`), and missing `sing-box` core binary on Desktop, as well as internet connectivity and battery optimization status on Android.
-  - Pauses on an interactive Splash alert card with **Re-check**, **VPN Settings** (Android), **Continue Anyway**, and **Exit** (Desktop) actions when conflicts or network issues are detected.
-- **Includes all `v1.1.8` features:**
-  - `divine://v1.` AES-256-GCM exclusive config & subscription encryption, SNI-filter direct-IP subscription fallback, and Desktop Proxy-mode `auto_detect_interface` fix.
+### Packaging, Installer & Zero-Nagging-Prompt Release
 
-## Assets Included
-- **Android (Universal):** `DivineVpn-universal-release.apk`
-- **Windows (x64):** `DivineVpn-win-x64.zip`
-- **Linux (x64):** `DivineVpn-linux-x64.tar.gz`
+- **Embedded `sing-box` Core (No Separate `core/` Folder)**
+  - Bundled `sing-box.exe` (Windows) and `sing-box` (Linux) directly inside the `DivineVpn` executable as an embedded resource.
+  - On startup, DivineVpn extracts the verified binary (SHA-256 cached) into `%LocalAppData%\DivineVpn\core\`, strips any `:Zone.Identifier` SmartScreen mark-of-the-web flag, and skips redundant disk writes across runs.
+
+- **Single Elevation & Automatic Windows Firewall Rules**
+  - Added `requireAdministrator` to `app.manifest` so DivineVpn prompts once at launch when needed instead of spawning repeated UAC prompts on every `sing-box.exe` connect/reconnect/stop cycle.
+  - Automatically registers Windows Firewall inbound/outbound allow rules for `"DivineVpn sing-box Core"` (and `"DivineVpn App"` during installation) so Windows Defender Firewall stops prompting when starting TUN.
+
+- **Real Windows Installer (`DivineVpn-Setup-win-x64.exe`)**
+  - Replaced the portable Windows zip archive with a full Inno Setup installer (`DivineVpn-Setup-win-x64.exe`) that installs into `Program Files\DivineVpn`, registers Start Menu & Desktop shortcuts, sets up Windows Firewall rules, and cleans up rules and extracted core files on uninstall.
+  - Updated Desktop in-app updater (`UpdateCheckService`) to download and silently run `DivineVpn-Setup-win-x64.exe` (with `.zip` fallback for older releases).

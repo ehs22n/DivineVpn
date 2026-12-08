@@ -395,20 +395,37 @@ public sealed class UpdateCheckService
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
                 var expectedToken = OperatingSystem.IsWindows() ? "win-x64" : (OperatingSystem.IsLinux() ? "linux-x64" : "");
-                var expectedExt = OperatingSystem.IsWindows() ? ".zip" : (OperatingSystem.IsLinux() ? ".tar.gz" : "");
+                string? fallbackUrl = null;
+                string? fallbackName = null;
                 foreach (var a in assets.EnumerateArray())
                 {
                     var name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
                     var dl = a.TryGetProperty("browser_download_url", out var dEl) ? dEl.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(expectedToken) &&
-                        name.Contains(expectedToken, StringComparison.OrdinalIgnoreCase) &&
-                        (string.IsNullOrEmpty(expectedExt) || name.EndsWith(expectedExt, StringComparison.OrdinalIgnoreCase)) &&
-                        !string.IsNullOrWhiteSpace(dl))
+                    if (string.IsNullOrWhiteSpace(expectedToken) ||
+                        !name.Contains(expectedToken, StringComparison.OrdinalIgnoreCase) ||
+                        string.IsNullOrWhiteSpace(dl))
+                    {
+                        continue;
+                    }
+
+                    if (OperatingSystem.IsWindows() && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     {
                         assetName = name;
                         assetUrl = dl;
                         break;
                     }
+
+                    if ((OperatingSystem.IsWindows() && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) ||
+                        (OperatingSystem.IsLinux() && name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        fallbackName = name;
+                        fallbackUrl = dl;
+                    }
+                }
+                if (assetUrl == null && fallbackUrl != null)
+                {
+                    assetName = fallbackName;
+                    assetUrl = fallbackUrl;
                 }
             }
 
@@ -437,21 +454,21 @@ public sealed class UpdateCheckService
         IProgress<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (!OperatingSystem.IsWindows() ||
-            string.IsNullOrWhiteSpace(info.AssetDownloadUrl) ||
-            !info.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-        {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(info.AssetDownloadUrl))
             return null;
-        }
+
+        bool isInstallerExe = info.AssetDownloadUrl.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        bool isZip = info.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        if (!isInstallerExe && !isZip) return null;
 
         var cleanTarget = Path.GetFullPath(targetInstallDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var updateRoot = Path.Combine(Path.GetTempPath(), "DivineVpn-update");
         var stagingDir = Path.Combine(updateRoot, "staging");
-        var zipPath = Path.Combine(updateRoot, "DivineVpn-win-x64.zip");
+        var downloadPath = Path.Combine(updateRoot, isInstallerExe ? "DivineVpn-Setup-win-x64.exe" : "DivineVpn-win-x64.zip");
 
         if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
         Directory.CreateDirectory(stagingDir);
-        if (File.Exists(zipPath)) File.Delete(zipPath);
+        if (File.Exists(downloadPath)) File.Delete(downloadPath);
 
         progress?.Report($"Downloading DivineVpn v{info.LatestVersion}…");
         using (var resp = await DownloadHttp.GetAsync(info.AssetDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
@@ -459,7 +476,7 @@ public sealed class UpdateCheckService
             resp.EnsureSuccessStatusCode();
             var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
             await using var src = await resp.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(zipPath);
+            await using var dst = File.Create(downloadPath);
             var buffer = new byte[65536];
             long received = 0;
             int lastReportedPct = -1;
@@ -483,8 +500,23 @@ public sealed class UpdateCheckService
             }
         }
 
+        var scriptPath = Path.Combine(updateRoot, "apply-update.cmd");
+        if (isInstallerExe)
+        {
+            var exeScript = $"""
+                @echo off
+                setlocal
+                timeout /t 2 /nobreak >nul
+                taskkill /F /IM sing-box.exe >nul 2>&1
+                "{downloadPath}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+                exit /b 0
+                """;
+            await File.WriteAllTextAsync(scriptPath, exeScript, Encoding.ASCII, ct);
+            return scriptPath;
+        }
+
         progress?.Report($"Extracting DivineVpn v{info.LatestVersion}…");
-        ZipFile.ExtractToDirectory(zipPath, stagingDir, overwriteFiles: true);
+        ZipFile.ExtractToDirectory(downloadPath, stagingDir, overwriteFiles: true);
 
         var sourceCopyDir = stagingDir;
         if (!File.Exists(Path.Combine(sourceCopyDir, "DivineVpn.exe")))
@@ -499,7 +531,6 @@ public sealed class UpdateCheckService
             throw new InvalidOperationException("Downloaded archive did not contain DivineVpn.exe.");
         }
 
-        var scriptPath = Path.Combine(updateRoot, "apply-update.cmd");
         var script = $"""
             @echo off
             setlocal

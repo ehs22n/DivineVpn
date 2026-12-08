@@ -98,6 +98,9 @@ public sealed class VpnEngineController : IVpnEngineController
         RefreshPreviewConfig();
         DataChanged?.Invoke();
 
+        splashProgress?.Report("Preparing embedded sing-box core…");
+        await Task.Run(() => _ = _coreRunner.FindCoreExecutable(), ct);
+
         splashProgress?.Report("Checking active VPNs, proxy & network health…");
         LastStartupCheck = await Task.Run(() => StartupDiagnosticsService.RunChecks(_state.Settings, _coreRunner), ct);
 
@@ -143,7 +146,8 @@ public sealed class VpnEngineController : IVpnEngineController
 
         if (!OperatingSystem.IsWindows() ||
             string.IsNullOrWhiteSpace(target.AssetDownloadUrl) ||
-            !target.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            (!target.AssetDownloadUrl.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+             !target.AssetDownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
         {
             OpenUpdatePage();
             return (false, $"Opened GitHub Releases for v{target.LatestVersion} in browser.");

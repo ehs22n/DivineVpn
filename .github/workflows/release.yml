@@ -70,14 +70,26 @@ jobs:
             -p:Version=${{ needs.prepare.outputs.version }} `
             -p:InformationalVersion=${{ needs.prepare.outputs.version }} `
             -o dist/windows
-          New-Item -ItemType Directory -Force -Path dist/windows/core | Out-Null
-          Copy-Item core-bin/win-x64/sing-box.exe dist/windows/core/sing-box.exe -Force
-          Compress-Archive -Path dist/windows/* -DestinationPath DivineVpn-win-x64.zip -Force
+          if (Test-Path dist/windows/core) { Remove-Item dist/windows/core -Recurse -Force }
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $defaultPath)) {
+              choco install innosetup -y --no-progress
+            }
+            $iscc = $defaultPath
+          }
+          & $iscc "/DAppVersion=${{ needs.prepare.outputs.version }}" installer/DivineVpn.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dist
-          path: DivineVpn-win-x64.zip
+          path: dist/DivineVpn-Setup-win-x64.exe
 
   build-linux:
     needs: prepare
@@ -103,10 +115,8 @@ jobs:
             -p:Version="${{ needs.prepare.outputs.version }}" \
             -p:InformationalVersion="${{ needs.prepare.outputs.version }}" \
             -o dist/linux
-          mkdir -p dist/linux/core
-          cp core-bin/linux-x64/sing-box dist/linux/core/sing-box
           cp desktop/DivineVpn.Desktop/Assets/divine-logo.png dist/linux/divine-logo.png
-          chmod +x dist/linux/DivineVpn dist/linux/core/sing-box
+          chmod +x dist/linux/DivineVpn
           cat << 'EOF' > dist/linux/DivineVpn.desktop
           [Desktop Entry]
           Name=DivineVpn

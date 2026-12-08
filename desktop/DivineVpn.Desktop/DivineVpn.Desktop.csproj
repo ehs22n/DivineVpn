@@ -9,13 +9,25 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AssemblyName>DivineVpn</AssemblyName>
     <RootNamespace>DivineVpn.Desktop</RootNamespace>
-    <Version>1.1.9</Version>
-    <InformationalVersion>1.1.9</InformationalVersion>
+    <Version>1.2.0</Version>
+    <InformationalVersion>1.2.0</InformationalVersion>
     <ApplicationIcon>Assets\divine-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\core-bin\win-x64\sing-box.exe') and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('win')))">
+    <EmbeddedResource Include="..\..\core-bin\win-x64\sing-box.exe">
+      <LogicalName>DivineVpn.EmbeddedCore.sing-box.exe</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\core-bin\linux-x64\sing-box') and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux')))">
+    <EmbeddedResource Include="..\..\core-bin\linux-x64\sing-box">
+      <LogicalName>DivineVpn.EmbeddedCore.sing-box</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>
