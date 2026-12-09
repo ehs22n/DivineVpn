@@ -3,6 +3,7 @@ set -euo pipefail
 
 TARGET="${1:-all}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.7}"
+XRAY_VERSION="${XRAY_VERSION:-26.11.9}"
 HEV_VERSION="${HEV_VERSION:-2.20.0}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,6 +16,11 @@ if [[ "$TARGET" == "all" || "$TARGET" == "linux" ]]; then
   tar -xzf "$TMP/linux.tar.gz" -C "$TMP"
   cp "$TMP/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" "$ROOT/core-bin/linux-x64/sing-box"
   chmod +x "$ROOT/core-bin/linux-x64/sing-box"
+
+  curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/Xray-linux-64.zip" -o "$TMP/xray-linux.zip"
+  unzip -qo "$TMP/xray-linux.zip" -d "$TMP/xray-linux"
+  cp "$TMP/xray-linux/xray" "$ROOT/core-bin/linux-x64/xray"
+  chmod +x "$ROOT/core-bin/linux-x64/xray"
 fi
 
 if [[ "$TARGET" == "all" || "$TARGET" == "android" ]]; then
@@ -29,7 +35,16 @@ if [[ "$TARGET" == "all" || "$TARGET" == "android" ]]; then
     mkdir -p "$ROOT/android/app/src/main/jniLibs/${abi}"
     cp "$TMP/sing-box-${SING_BOX_VERSION}-android-${arch}/sing-box" "$ROOT/android/app/src/main/jniLibs/${abi}/libsing-box.so"
   done
+
+  for xpair in "arm64-v8a:arm64-v8a" "amd64:x86_64"; do
+    xarch="${xpair%%:*}"
+    abi="${xpair##*:}"
+    curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/Xray-android-${xarch}.zip" -o "$TMP/xray-android-${xarch}.zip"
+    unzip -qo "$TMP/xray-android-${xarch}.zip" -d "$TMP/xray-android-${xarch}"
+    mkdir -p "$ROOT/android/app/src/main/jniLibs/${abi}"
+    cp "$TMP/xray-android-${xarch}/xray" "$ROOT/android/app/src/main/jniLibs/${abi}/libxray.so"
+  done
 fi
 
 rm -rf "$TMP"
-echo "Fetched core binaries for target: $TARGET"
+echo "Fetched sing-box + Xray core binaries for target: $TARGET"

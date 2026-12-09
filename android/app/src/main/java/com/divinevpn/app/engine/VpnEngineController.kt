@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Build
 import com.divinevpn.app.BuildConfig
 import com.divinevpn.app.config.SingBoxConfigGenerator
+import com.divinevpn.app.config.XrayConfigGenerator
+import com.divinevpn.app.model.CoreEngine
 import com.divinevpn.app.data.AppRepository
 import com.divinevpn.app.data.AppUpdateInfo
 import com.divinevpn.app.data.BackupCodec
@@ -95,7 +97,10 @@ class VpnEngineController(private val appContext: Context) {
             }
             val lanIps = withContext(Dispatchers.IO) { repo.detectShareIps() }
             val sel = p.firstOrNull { it.id == s.selectedProfileId } ?: p.firstOrNull()
-            val preview = sel?.let { SingBoxConfigGenerator.generate(it, s) } ?: ""
+            val preview = sel?.let {
+                if (s.engine == CoreEngine.XRAY) XrayConfigGenerator.generate(it, s)
+                else SingBoxConfigGenerator.generate(it, s)
+            } ?: ""
 
             _uiState.value = _uiState.value.copy(
                 settings = s,
@@ -542,7 +547,10 @@ class VpnEngineController(private val appContext: Context) {
         repo.saveProfiles(newProfiles)
         repo.saveSubscriptions(newSubs)
         val sel = newProfiles.firstOrNull { it.id == newSettings.selectedProfileId } ?: newProfiles.firstOrNull()
-        val preview = sel?.let { SingBoxConfigGenerator.generate(it, newSettings) } ?: ""
+        val preview = sel?.let {
+            if (newSettings.engine == CoreEngine.XRAY) XrayConfigGenerator.generate(it, newSettings)
+            else SingBoxConfigGenerator.generate(it, newSettings)
+        } ?: ""
         _uiState.value = _uiState.value.copy(
             settings = newSettings,
             profiles = newProfiles,

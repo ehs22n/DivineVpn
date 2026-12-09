@@ -249,6 +249,30 @@ public static class PingService
         catch { return -1; }
     }
 
+    public static async Task<int> TestHttpProxyDelayAsync(int proxyPort, int timeoutMs = 5000, CancellationToken ct = default)
+    {
+        if (proxyPort <= 0) return -1;
+        try
+        {
+            using var handler = new HttpClientHandler
+            {
+                Proxy = new WebProxy($"http://127.0.0.1:{proxyPort}"),
+                UseProxy = true
+            };
+            using var http = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromMilliseconds(Math.Max(1500, timeoutMs))
+            };
+            var sw = Stopwatch.StartNew();
+            using var resp = await http.GetAsync("http://connectivitycheck.gstatic.com/generate_204", ct);
+            sw.Stop();
+            return resp.IsSuccessStatusCode || (int)resp.StatusCode == 204
+                ? (int)Math.Max(1, sw.ElapsedMilliseconds)
+                : -1;
+        }
+        catch { return -1; }
+    }
+
     public static async Task PingAllAsync(IEnumerable<ServerProfile> profiles, Action<ServerProfile, int>? onResult = null, CancellationToken ct = default)
     {
         using var sem = new SemaphoreSlim(12);

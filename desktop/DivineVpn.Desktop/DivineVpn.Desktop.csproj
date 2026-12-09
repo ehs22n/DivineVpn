@@ -9,8 +9,8 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AssemblyName>DivineVpn</AssemblyName>
     <RootNamespace>DivineVpn.Desktop</RootNamespace>
-    <Version>1.2.2</Version>
-    <InformationalVersion>1.2.2</InformationalVersion>
+    <Version>1.3.0</Version>
+    <InformationalVersion>1.3.0</InformationalVersion>
     <ApplicationIcon>Assets\divine-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
@@ -24,9 +24,21 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\..\core-bin\win-x64\xray.exe') and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('win')))">
+    <EmbeddedResource Include="..\..\core-bin\win-x64\xray.exe">
+      <LogicalName>DivineVpn.EmbeddedCore.xray.exe</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
   <ItemGroup Condition="Exists('..\..\core-bin\linux-x64\sing-box') and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux')))">
     <EmbeddedResource Include="..\..\core-bin\linux-x64\sing-box">
       <LogicalName>DivineVpn.EmbeddedCore.sing-box</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\core-bin\linux-x64\xray') and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('linux')))">
+    <EmbeddedResource Include="..\..\core-bin\linux-x64\xray">
+      <LogicalName>DivineVpn.EmbeddedCore.xray</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

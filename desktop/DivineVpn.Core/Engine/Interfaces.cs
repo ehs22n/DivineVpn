@@ -34,8 +34,11 @@ public interface ICoreProcessRunner : IDisposable
 
     bool IsRunning { get; }
     string? FindCoreExecutable();
+    string? FindCoreExecutable(CoreEngine engine) => FindCoreExecutable();
     Task<string> DownloadCoreAsync(Action<string>? progress = null, CancellationToken ct = default);
+    Task<string> DownloadCoreAsync(CoreEngine engine, Action<string>? progress = null, CancellationToken ct = default) => DownloadCoreAsync(progress, ct);
     Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode);
+    Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode, CoreEngine engine) => StartAsync(corePath, configPath, tunMode);
     void Stop();
 }
 

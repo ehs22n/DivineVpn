@@ -491,6 +491,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set { _engine.UpdateSettings(s => s.KillSwitch = value); OnPropertyChanged(); }
     }
 
+    public bool EngineIsSingBox
+    {
+        get => _engine.Settings.Engine == CoreEngine.SingBox;
+        set { if (value) SetCoreEngine(CoreEngine.SingBox); }
+    }
+
+    public bool EngineIsXray
+    {
+        get => _engine.Settings.Engine == CoreEngine.Xray;
+        set { if (value) SetCoreEngine(CoreEngine.Xray); }
+    }
+
+    private void SetCoreEngine(CoreEngine engine)
+    {
+        if (_engine.Settings.Engine == engine) return;
+        _engine.UpdateSettings(s => s.Engine = engine);
+        OnPropertyChanged(nameof(EngineIsSingBox));
+        OnPropertyChanged(nameof(EngineIsXray));
+        OnPropertyChanged(nameof(CoreStatusDisplay));
+        OnPropertyChanged(nameof(CoreDownloadButtonLabel));
+        OnPropertyChanged(nameof(ActiveConfigJson));
+    }
+
     public string SelectedServerTitle => _engine.SelectedProfile?.Name ?? "No Server Selected";
     public string SelectedServerSubtitle => _engine.SelectedProfile != null
         ? $"{_engine.SelectedProfile.ProtocolBadge} · {_engine.SelectedProfile.EndpointDisplay}"
@@ -530,8 +553,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         : "Watchdog Armed";
 
     public string CoreStatusDisplay => _engine.CoreExecutablePath is { } p
-        ? $"sing-box v1.14.7 · {p}"
-        : "sing-box core not present locally (auto-downloads on connect)";
+        ? $"{(_engine.Settings.Engine == CoreEngine.Xray ? "Xray v26.11.9" : "sing-box v1.14.7")} · {p}"
+        : $"{(_engine.Settings.Engine == CoreEngine.Xray ? "Xray" : "sing-box")} core not present locally (auto-downloads on connect)";
+
+    public string CoreDownloadButtonLabel => _engine.Settings.Engine == CoreEngine.Xray
+        ? "Download / Reinstall Xray v26.11.9"
+        : "Download / Reinstall sing-box v1.14.7";
 
     public string ActiveConfigJson => _engine.ActiveConfigJson;
 
@@ -810,6 +837,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(HeroHeadline));
         OnPropertyChanged(nameof(ActiveConfigJson));
         OnPropertyChanged(nameof(CoreStatusDisplay));
+        OnPropertyChanged(nameof(CoreDownloadButtonLabel));
+        OnPropertyChanged(nameof(EngineIsSingBox));
+        OnPropertyChanged(nameof(EngineIsXray));
         OnPropertyChanged(nameof(HasServers));
         OnPropertyChanged(nameof(HasNoServers));
         OnPropertyChanged(nameof(HasBypassDomains));

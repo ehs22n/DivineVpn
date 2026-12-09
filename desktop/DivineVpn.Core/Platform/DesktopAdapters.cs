@@ -202,18 +202,22 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
         _storage = storage;
     }
 
-    private string? _verifiedCorePath;
+    private readonly Dictionary<CoreEngine, string> _verifiedCorePaths = new();
 
-    public string? FindCoreExecutable()
+    public string? FindCoreExecutable() => FindCoreExecutable(CoreEngine.SingBox);
+
+    public string? FindCoreExecutable(CoreEngine engine)
     {
-        if (!string.IsNullOrWhiteSpace(_verifiedCorePath) && File.Exists(_verifiedCorePath))
-            return _verifiedCorePath;
+        if (_verifiedCorePaths.TryGetValue(engine, out var cached) && File.Exists(cached))
+            return cached;
 
-        var exeName = OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box";
+        var exeName = engine == CoreEngine.Xray
+            ? (OperatingSystem.IsWindows() ? "xray.exe" : "xray")
+            : (OperatingSystem.IsWindows() ? "sing-box.exe" : "sing-box");
         var extracted = TryEnsureEmbeddedCore(exeName);
         if (!string.IsNullOrWhiteSpace(extracted) && File.Exists(extracted))
         {
-            _verifiedCorePath = extracted;
+            _verifiedCorePaths[engine] = extracted;
             return extracted;
         }
 
@@ -236,7 +240,7 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             {
                 EnsureLinuxExecutable(path);
                 EnsureWindowsCoreReady(path);
-                _verifiedCorePath = path;
+                _verifiedCorePaths[engine] = path;
                 return path;
             }
         }
@@ -313,10 +317,13 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
         try { DeleteFileW(exePath + ":Zone.Identifier"); } catch { }
         if (!IsWindowsAdministrator()) return;
 
-        // Add one-time Windows Defender Firewall rule so sing-box never triggers interactive prompts.
+        // Add one-time Windows Defender Firewall rule so the core binary never triggers interactive prompts.
+        var ruleName = Path.GetFileNameWithoutExtension(exePath).Equals("xray", StringComparison.OrdinalIgnoreCase)
+            ? "DivineVpn xray Core"
+            : "DivineVpn sing-box Core";
         try
         {
-            using var check = Process.Start(new ProcessStartInfo("netsh", "advfirewall firewall show rule name=\"DivineVpn sing-box Core\"")
+            using var check = Process.Start(new ProcessStartInfo("netsh", $"advfirewall firewall show rule name=\"{ruleName}\"")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -327,26 +334,46 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             check?.WaitForExit(1500);
             if (check?.ExitCode != 0 || !outText.Contains(exePath, StringComparison.OrdinalIgnoreCase))
             {
-                DesktopSystemProxyAdapter.TryRun("netsh", "advfirewall firewall delete rule name=\"DivineVpn sing-box Core\"");
-                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"DivineVpn sing-box Core\" dir=in action=allow program=\"{exePath}\" enable=yes profile=any");
-                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"DivineVpn sing-box Core\" dir=out action=allow program=\"{exePath}\" enable=yes profile=any");
+                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall delete rule name=\"{ruleName}\"");
+                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"{ruleName}\" dir=in action=allow program=\"{exePath}\" enable=yes profile=any");
+                DesktopSystemProxyAdapter.TryRun("netsh", $"advfirewall firewall add rule name=\"{ruleName}\" dir=out action=allow program=\"{exePath}\" enable=yes profile=any");
             }
         }
         catch { }
     }
 
-    public async Task<string> DownloadCoreAsync(Action<string>? progress = null, CancellationToken ct = default)
+    public Task<string> DownloadCoreAsync(Action<string>? progress = null, CancellationToken ct = default)
+        => DownloadCoreAsync(CoreEngine.SingBox, progress, ct);
+
+    public async Task<string> DownloadCoreAsync(CoreEngine engine, Action<string>? progress = null, CancellationToken ct = default)
     {
-        const string version = "1.14.7";
         var coreDir = Path.Combine(_storage.DataDirectory, "core");
         Directory.CreateDirectory(coreDir);
 
-        var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
-        var (assetName, exeName) = OperatingSystem.IsWindows()
-            ? ($"sing-box-{version}-windows-{arch}.zip", "sing-box.exe")
-            : ($"sing-box-{version}-linux-{arch}.tar.gz", "sing-box");
+        string version;
+        string assetName;
+        string exeName;
+        string url;
 
-        var url = $"https://github.com/SagerNet/sing-box/releases/download/v{version}/{assetName}";
+        if (engine == CoreEngine.Xray)
+        {
+            version = "26.11.9";
+            var xrayArch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64-v8a" : "64";
+            (assetName, exeName) = OperatingSystem.IsWindows()
+                ? ($"Xray-windows-{xrayArch}.zip", "xray.exe")
+                : ($"Xray-linux-{xrayArch}.zip", "xray");
+            url = $"https://github.com/XTLS/Xray-core/releases/download/v{version}/{assetName}";
+        }
+        else
+        {
+            version = "1.14.7";
+            var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
+            (assetName, exeName) = OperatingSystem.IsWindows()
+                ? ($"sing-box-{version}-windows-{arch}.zip", "sing-box.exe")
+                : ($"sing-box-{version}-linux-{arch}.tar.gz", "sing-box");
+            url = $"https://github.com/SagerNet/sing-box/releases/download/v{version}/{assetName}";
+        }
+
         progress?.Invoke($"Downloading {assetName}…");
 
         var tempArchive = Path.Combine(coreDir, assetName);
@@ -358,7 +385,7 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             await stream.CopyToAsync(fs, ct);
         }
 
-        progress?.Invoke("Extracting sing-box binary…");
+        progress?.Invoke($"Extracting {engine} binary…");
         var targetExe = Path.Combine(coreDir, exeName);
         var extractDir = Path.Combine(coreDir, "tmp_extract");
         if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true);
@@ -377,21 +404,29 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
         }
 
         var found = Directory.GetFiles(extractDir, exeName, SearchOption.AllDirectories).FirstOrDefault()
-                    ?? throw new FileNotFoundException("Extracted sing-box binary not found.");
+                    ?? throw new FileNotFoundException($"Extracted {exeName} binary not found.");
 
         File.Copy(found, targetExe, true);
         EnsureLinuxExecutable(targetExe);
+        EnsureWindowsCoreReady(targetExe);
+        _verifiedCorePaths[engine] = targetExe;
 
         try { File.Delete(tempArchive); Directory.Delete(extractDir, true); } catch { }
-        progress?.Invoke($"Installed sing-box v{version}");
+        progress?.Invoke($"Installed {exeName} v{version}");
         return targetExe;
     }
 
-    public async Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode)
+    public Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode)
+        => StartAsync(corePath, configPath, tunMode, CoreEngine.SingBox);
+
+    public async Task<(bool Ok, string Message)> StartAsync(string corePath, string configPath, bool tunMode, CoreEngine engine)
     {
         Stop();
 
-        var checkPsi = new ProcessStartInfo(corePath, $"check -c \"{configPath}\"")
+        var checkArgs = engine == CoreEngine.Xray
+            ? $"run -test -c \"{configPath}\""
+            : $"check -c \"{configPath}\"";
+        var checkPsi = new ProcessStartInfo(corePath, checkArgs)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -403,9 +438,13 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             if (checkProc != null)
             {
                 var err = await checkProc.StandardError.ReadToEndAsync();
+                var outText = await checkProc.StandardOutput.ReadToEndAsync();
                 await checkProc.WaitForExitAsync();
                 if (checkProc.ExitCode != 0)
-                    return (false, $"Config validation failed: {err}");
+                {
+                    var detail = string.IsNullOrWhiteSpace(err) ? outText : err;
+                    return (false, $"Config validation failed: {detail}");
+                }
             }
         }
 

@@ -19,6 +19,8 @@ import androidx.core.app.NotificationCompat
 import com.divinevpn.app.MainActivity
 import com.divinevpn.app.R
 import com.divinevpn.app.config.SingBoxConfigGenerator
+import com.divinevpn.app.config.XrayConfigGenerator
+import com.divinevpn.app.model.CoreEngine
 import com.divinevpn.app.data.AppRepository
 import com.divinevpn.app.model.ProxyProtocol
 import com.divinevpn.app.model.VpnStatus
@@ -140,28 +142,42 @@ class DivineVpnService : VpnService() {
         registerNetworkCallback(settings.clashApiPort, settings.autoReconnect)
 
         try {
-            val singBoxExe = File(applicationInfo.nativeLibraryDir, "libsing-box.so")
-            if (!singBoxExe.exists()) {
-                throw IllegalStateException("libsing-box.so missing in ${applicationInfo.nativeLibraryDir}")
+            val useXray = settings.engine == CoreEngine.XRAY
+            val exeName = if (useXray) "libxray.so" else "libsing-box.so"
+            val coreExe = File(applicationInfo.nativeLibraryDir, exeName)
+            if (!coreExe.exists()) {
+                throw IllegalStateException(
+                    if (useXray) "$exeName missing in ${applicationInfo.nativeLibraryDir} (Xray supports arm64-v8a / x86_64; switch to sing-box on 32-bit ARM)."
+                    else "$exeName missing in ${applicationInfo.nativeLibraryDir}"
+                )
             }
-            singBoxExe.setExecutable(true, true)
+            coreExe.setExecutable(true, true)
 
             val backups = selectDiverseBackups(profile, profiles, settings.autoFailover)
             val preResolvedHosts = resolveServerHosts(listOf(profile) + backups)
             val detectedDirectDns = findPhysicalDirectDns()
 
-            val configFile = File(filesDir, "sing-box.json")
-            val configJson = SingBoxConfigGenerator.generate(
-                profile = profile,
-                settings = settings,
-                failoverBackups = backups,
-                preResolvedHosts = preResolvedHosts,
-                detectedDirectDns = detectedDirectDns
-            )
+            val configFile = File(filesDir, if (useXray) "xray.json" else "sing-box.json")
+            val configJson = if (useXray) {
+                XrayConfigGenerator.generate(
+                    profile = profile,
+                    settings = settings,
+                    preResolvedHosts = preResolvedHosts,
+                    detectedDirectDns = detectedDirectDns
+                )
+            } else {
+                SingBoxConfigGenerator.generate(
+                    profile = profile,
+                    settings = settings,
+                    failoverBackups = backups,
+                    preResolvedHosts = preResolvedHosts,
+                    detectedDirectDns = detectedDirectDns
+                )
+            }
             configFile.writeText(configJson, Charsets.UTF_8)
             VpnRuntimeState.setConfigJson(configJson)
 
-            val pb = ProcessBuilder(singBoxExe.absolutePath, "run", "-c", configFile.absolutePath)
+            val pb = ProcessBuilder(coreExe.absolutePath, "run", "-c", configFile.absolutePath)
             pb.redirectErrorStream(true)
             val proc = pb.start()
             singBoxProcess = proc
@@ -176,7 +192,7 @@ class DivineVpnService : VpnService() {
 
             delay(450)
             if (!isProcessAlive(proc)) {
-                throw IllegalStateException("sing-box core exited unexpectedly. Inspect logs.")
+                throw IllegalStateException("${settings.engine.displayName} core exited unexpectedly. Inspect logs.")
             }
 
             val builder = Builder()
@@ -241,6 +257,8 @@ class DivineVpnService : VpnService() {
             }
 
             startWatchdogAndMonitoring(
+                engine = settings.engine,
+                mixedPort = port,
                 clashPort = settings.clashApiPort,
                 autoReconnect = settings.autoReconnect,
                 autoFailover = settings.autoFailover,
@@ -262,6 +280,8 @@ class DivineVpnService : VpnService() {
     }
 
     private fun startWatchdogAndMonitoring(
+        engine: CoreEngine,
+        mixedPort: Int,
         clashPort: Int,
         autoReconnect: Boolean,
         autoFailover: Boolean,
@@ -275,12 +295,16 @@ class DivineVpnService : VpnService() {
             var ticks = 0
             var consecutiveProbeFails = 0
 
+            suspend fun probeDelay(): Int =
+                if (engine == CoreEngine.XRAY) querySocksDelay(mixedPort)
+                else queryClashDelay(clashPort)
+
             delay(1500)
-            var initDelay = queryClashDelay(clashPort)
+            var initDelay = probeDelay()
             if (initDelay <= 0) {
                 delay(1200)
                 if (!userRequestedStop && isActive) {
-                    initDelay = queryClashDelay(clashPort)
+                    initDelay = probeDelay()
                 }
             }
             if (initDelay > 0) {
@@ -323,11 +347,11 @@ class DivineVpnService : VpnService() {
 
                 ticks++
                 if (ticks % 12 == 0) {
-                    var probe = queryClashDelay(clashPort)
+                    var probe = probeDelay()
                     if (probe <= 0) {
                         delay(1200)
                         if (userRequestedStop || !isActive) return@launch
-                        probe = queryClashDelay(clashPort)
+                        probe = probeDelay()
                     }
 
                     if (probe > 0) {
@@ -336,7 +360,7 @@ class DivineVpnService : VpnService() {
                     } else {
                         consecutiveProbeFails++
                         VpnRuntimeState.appendLog("[WATCHDOG] Health check failed ($consecutiveProbeFails/2); flushing stale sockets…")
-                        flushClashConnections(clashPort)
+                        if (engine == CoreEngine.SING_BOX) flushClashConnections(clashPort)
                         if (consecutiveProbeFails >= 2 && autoReconnect) {
                             if (reconnectCount >= 2 && autoFailover) {
                                 rotateBackupProfile()
@@ -540,6 +564,18 @@ class DivineVpnService : VpnService() {
             conn.disconnect()
         }
     }
+
+    private fun querySocksDelay(socksPort: Int): Int = runCatching {
+        val start = System.currentTimeMillis()
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort))
+        val conn = (URL("http://connectivitycheck.gstatic.com/generate_204").openConnection(proxy) as HttpURLConnection).apply {
+            connectTimeout = 4000
+            readTimeout = 5000
+        }
+        if (conn.responseCode == 204 || conn.responseCode == 200) {
+            (System.currentTimeMillis() - start).coerceAtLeast(1L).toInt()
+        } else -1
+    }.getOrDefault(-1)
 
     private fun queryClashDelay(clashPort: Int): Int {
         return try {

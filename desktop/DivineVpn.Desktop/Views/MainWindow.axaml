@@ -632,6 +632,17 @@
         <ScrollViewer IsVisible="{Binding IsSettingsTab}">
           <StackPanel Spacing="14">
             <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="VPN Core Engine" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock Text="Switch between sing-box (supports all protocols &amp; TUN) and Xray-core (native VLESS/Reality/XHTTP/VMess proxy)" FontSize="12" Foreground="#64748B" TextWrapping="Wrap"/>
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                  <RadioButton Content="sing-box (v1.14.7)" IsChecked="{Binding EngineIsSingBox}" GroupName="CoreEngineGroup" FontWeight="SemiBold"/>
+                  <RadioButton Content="Xray-core (v26.11.9)" IsChecked="{Binding EngineIsXray}" GroupName="CoreEngineGroup" FontWeight="SemiBold"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
               <StackPanel Spacing="14">
                 <TextBlock Text="Connection Resilience &amp; Watchdog" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
                 <Grid ColumnDefinitions="*,Auto">
@@ -700,9 +711,9 @@
 
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="sing-box Core Binary" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock Text="Core Engine Binary" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
                 <TextBlock Text="{Binding CoreStatusDisplay}" FontSize="12.5" FontFamily="Consolas,Monospace" Foreground="#475569" TextWrapping="Wrap"/>
-                <Button Content="Download / Reinstall sing-box v1.14.7" Classes="primary" Click="OnDownloadCoreClick" HorizontalAlignment="Left"/>
+                <Button Content="{Binding CoreDownloadButtonLabel}" Classes="primary" Click="OnDownloadCoreClick" HorizontalAlignment="Left"/>
               </StackPanel>
             </Border>
           </StackPanel>

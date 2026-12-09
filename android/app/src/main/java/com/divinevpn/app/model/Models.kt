@@ -234,7 +234,13 @@ data class SubscriptionGroup(
     }
 }
 
+enum class CoreEngine(val displayName: String) {
+    SING_BOX("sing-box"),
+    XRAY("Xray-core")
+}
+
 data class AppSettings(
+    val engine: CoreEngine = CoreEngine.SING_BOX,
     val routingMode: RoutingMode = RoutingMode.BYPASS_IRAN,
     val mixedPort: Int = 10808,
     val clashApiPort: Int = 19090,
@@ -249,6 +255,7 @@ data class AppSettings(
     val bypassedPackages: Set<String> = emptySet()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
+        put("engine", engine.name)
         put("routingMode", routingMode.name)
         put("mixedPort", mixedPort)
         put("clashApiPort", clashApiPort)
@@ -281,6 +288,7 @@ data class AppSettings(
             }
 
             return AppSettings(
+                engine = runCatching { CoreEngine.valueOf(j.optString("engine", "SING_BOX")) }.getOrDefault(CoreEngine.SING_BOX),
                 routingMode = runCatching { RoutingMode.valueOf(j.optString("routingMode", "BYPASS_IRAN")) }.getOrDefault(RoutingMode.BYPASS_IRAN),
                 mixedPort = j.optInt("mixedPort", 10808),
                 clashApiPort = j.optInt("clashApiPort", 19090),

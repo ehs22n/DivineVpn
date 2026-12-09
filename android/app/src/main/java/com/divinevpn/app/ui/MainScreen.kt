@@ -1422,6 +1422,34 @@ private fun LogsAndSettingsTab(
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("VPN Core Engine", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        "Switch between sing-box (all protocols) and Xray-core (native VLESS/Reality/XHTTP/VMess)",
+                        color = InkMuted,
+                        fontSize = 11.5.sp
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(CoreEngine.SING_BOX to "sing-box", CoreEngine.XRAY to "Xray-core").forEach { (eng, label) ->
+                            val selected = settings.engine == eng
+                            OutlinedButton(
+                                onClick = { onSaveSettings(settings.copy(engine = eng)) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) SignalBlue else PanelSurface,
+                                    contentColor = if (selected) Color.White else InkPrimary
+                                ),
+                                border = BorderStroke(1.dp, if (selected) SignalBlue else BorderHairline)
+                            ) {
+                                Text(label, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Surface(color = PanelSurface, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderHairline), shadowElevation = 1.dp) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -605,4 +605,62 @@ public class ParserAndConfigTests
         };
         return candidates.FirstOrDefault(File.Exists);
     }
+
+    private static string? FindXrayBinary()
+    {
+        var candidates = new[]
+        {
+            @"c:\Users\ehsan\Desktop\vpn\core-bin\win-x64\xray.exe",
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "core-bin", "win-x64", "xray.exe"))
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    [Fact]
+    public void XrayConfigGenerator_GeneratesValidVlessRealityConfig()
+    {
+        var link = "vless://602c1b1c-6076-4a3a-b836-8b786f43a4c4@85.202.207.119:8443?flow=xtls-rprx-vision&fp=chrome&pbk=aajRciQBHVzKxaxpVgYAwTwSs6Qc9eCHYc8RyEhpxnE&security=reality&sid=936a6bb7c7c47e8e&sni=www.samsung.com&spx=%2Fcbbf255a3c9a45c&type=tcp#VLESS-Reality-8443";
+        var profile = ShareLinkParser.ParseMany(link).FirstOrDefault();
+        Assert.NotNull(profile);
+
+        var settings = new AppSettings
+        {
+            Engine = CoreEngine.Xray,
+            RoutingMode = RoutingMode.BypassIran,
+            MixedPort = 10808
+        };
+
+        var json = XrayConfigGenerator.Generate(profile!, settings);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        Assert.Equal("http", root.GetProperty("inbounds")[0].GetProperty("protocol").GetString());
+        Assert.Equal("socks", root.GetProperty("inbounds")[1].GetProperty("protocol").GetString());
+        Assert.Equal("vless", root.GetProperty("outbounds")[0].GetProperty("protocol").GetString());
+        Assert.Equal("reality", root.GetProperty("outbounds")[0].GetProperty("streamSettings").GetProperty("security").GetString());
+
+        var xrayExe = FindXrayBinary();
+        if (xrayExe != null)
+        {
+            var tmpCfg = Path.Combine(Path.GetTempPath(), $"xray-test-{Guid.NewGuid():N}.json");
+            File.WriteAllText(tmpCfg, json);
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo(xrayExe, $"run -test -c \"{tmpCfg}\"")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                proc!.WaitForExit(5000);
+                var err = proc.StandardError.ReadToEnd();
+                Assert.True(proc.ExitCode == 0, $"xray run -test failed: {err}");
+            }
+            finally
+            {
+                try { File.Delete(tmpCfg); } catch { }
+            }
+        }
+    }
 }

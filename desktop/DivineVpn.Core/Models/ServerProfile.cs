@@ -34,6 +34,12 @@ public enum RoutingMode
     Direct
 }
 
+public enum CoreEngine
+{
+    SingBox,
+    Xray
+}
+
 public enum VpnConnectionState
 {
     Disconnected,
@@ -184,6 +190,7 @@ public sealed class SubscriptionGroup
 
 public sealed class AppSettings
 {
+    public CoreEngine Engine { get; set; } = CoreEngine.SingBox;
     public bool TunMode { get; set; } = false;
     public RoutingMode RoutingMode { get; set; } = RoutingMode.BypassIran;
     public int MixedPort { get; set; } = 10808;
