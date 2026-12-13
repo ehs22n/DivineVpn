@@ -33,8 +33,13 @@ public sealed class VpnEngineController : IVpnEngineController
     private int _activeClashPort;
     private DateTime _connectedAtUtc;
     private DateTime _lastWatchdogTickUtc;
+    private DateTime _lastHealthProbeUtc;
     private long _lastTotalUp;
     private long _lastTotalDown;
+    private long _connectionGeneration;
+    private int _watchdogRunning;
+    private int _reconnectPending;
+    private CancellationTokenSource? _sessionCts;
 
     private int ActiveClashPort => _activeClashPort > 0 ? _activeClashPort : _state.Settings.ClashApiPort;
 
@@ -76,6 +81,10 @@ public sealed class VpnEngineController : IVpnEngineController
             _proxyAdapter.RecoverOrphanedProxy();
             _killSwitchAdapter.RecoverOrphanedLock();
             _state = _storage.Load();
+            if (EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: false))
+            {
+                _storage.Save(_state);
+            }
             RefreshPreviewConfig();
         }
     }
@@ -95,11 +104,15 @@ public sealed class VpnEngineController : IVpnEngineController
 
         splashProgress?.Report("Loading SQLite database, servers & bypass rules…");
         _state = await Task.Run(() => _storage.Load(), ct);
+        if (EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true))
+        {
+            await Task.Run(() => _storage.Save(_state), ct);
+        }
         RefreshPreviewConfig();
         DataChanged?.Invoke();
 
-        splashProgress?.Report("Preparing embedded sing-box core…");
-        await Task.Run(() => _ = _coreRunner.FindCoreExecutable(), ct);
+        splashProgress?.Report($"Preparing embedded {(_state.Settings.Engine == CoreEngine.Xray ? "Xray" : "sing-box")} core…");
+        await Task.Run(() => _ = _coreRunner.FindCoreExecutable(_state.Settings.Engine), ct);
 
         splashProgress?.Report("Checking active VPNs, proxy & network health…");
         LastStartupCheck = await Task.Run(() => StartupDiagnosticsService.RunChecks(_state.Settings, _coreRunner), ct);
@@ -223,6 +236,7 @@ public sealed class VpnEngineController : IVpnEngineController
     public async Task DisconnectAsync()
     {
         _userRequestedDisconnect = true;
+        CancelActiveSession();
         _watchdogTimer.Change(Timeout.Infinite, Timeout.Infinite);
 
         await _lifecycleLock.WaitAsync();
@@ -245,13 +259,24 @@ public sealed class VpnEngineController : IVpnEngineController
 
     public async Task SelectServerAsync(string profileId)
     {
+        var target = _state.Profiles.FirstOrDefault(p => p.Id == profileId);
+        if (target == null) return;
+
+        bool switchedEngine = EnsureCompatibleEngineForProfile(target, notifyIfSwitched: true);
         _state.Settings.SelectedProfileId = profileId;
         SaveAndNotify();
         RefreshPreviewConfig();
+        if (!switchedEngine)
+        {
+            StatusMessageChanged?.Invoke($"Selected {target.Name}");
+        }
 
-        if (_connectionState is VpnConnectionState.Connected or VpnConnectionState.Reconnecting)
+        if (_connectionState is VpnConnectionState.Connected or VpnConnectionState.Connecting or VpnConnectionState.Reconnecting)
         {
             _userRequestedDisconnect = false;
+            _reconnectAttempts = 0;
+            _consecutiveHealthFailures = 0;
+            CancelActiveSession();
             await StartCoreInternalAsync(isReconnect: false);
         }
     }
@@ -262,9 +287,13 @@ public sealed class VpnEngineController : IVpnEngineController
         if (count > 0 && _state.Profiles.Count > 0)
         {
             _state.Settings.SelectedProfileId = _state.Profiles[0].Id;
+            EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
             SaveAndNotify();
             RefreshPreviewConfig();
             _userRequestedDisconnect = false;
+            _reconnectAttempts = 0;
+            _consecutiveHealthFailures = 0;
+            CancelActiveSession();
             await StartCoreInternalAsync(isReconnect: false);
         }
         return count;
@@ -285,9 +314,13 @@ public sealed class VpnEngineController : IVpnEngineController
         if (fastest != null)
         {
             _state.Settings.SelectedProfileId = fastest.Id;
+            EnsureCompatibleEngineForProfile(fastest, notifyIfSwitched: true);
             SaveAndNotify();
             RefreshPreviewConfig();
             _userRequestedDisconnect = false;
+            _reconnectAttempts = 0;
+            _consecutiveHealthFailures = 0;
+            CancelActiveSession();
             await StartCoreInternalAsync(isReconnect: false);
         }
     }
@@ -311,6 +344,7 @@ public sealed class VpnEngineController : IVpnEngineController
             _state.Settings.SelectedProfileId = parsed[0].Id;
         }
 
+        EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
         SaveAndNotify();
         RefreshPreviewConfig();
         StatusMessageChanged?.Invoke($"Imported {parsed.Count} server configuration(s).");
@@ -324,6 +358,7 @@ public sealed class VpnEngineController : IVpnEngineController
         {
             _state.Settings.SelectedProfileId = _state.Profiles.FirstOrDefault()?.Id;
         }
+        EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
         SaveAndNotify();
         RefreshPreviewConfig();
     }
@@ -368,6 +403,7 @@ public sealed class VpnEngineController : IVpnEngineController
             {
                 _state.Settings.SelectedProfileId = _state.Profiles.FirstOrDefault()?.Id;
             }
+            EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
             SaveAndNotify();
             RefreshPreviewConfig();
             StatusMessageChanged?.Invoke($"Removed {removed} unreachable server(s).");
@@ -408,14 +444,14 @@ public sealed class VpnEngineController : IVpnEngineController
         return -1;
     }
 
-    private Task<int> ProbeActiveTunnelDelayAsync(int timeoutMs = 5000)
+    private Task<int> ProbeActiveTunnelDelayAsync(int timeoutMs = 5000, CancellationToken ct = default)
     {
         if (_state.Settings.Engine == CoreEngine.Xray)
         {
             var port = _activeMixedPort > 0 ? _activeMixedPort : (_state.Settings.MixedPort > 0 ? _state.Settings.MixedPort : 10808);
-            return PingService.TestHttpProxyDelayAsync(port, timeoutMs);
+            return PingService.TestHttpProxyDelayAsync(port, timeoutMs, ct);
         }
-        return _clashApi.TestProxyDelayAsync(ActiveClashPort, timeoutMs: timeoutMs);
+        return _clashApi.TestProxyDelayAsync(ActiveClashPort, timeoutMs: timeoutMs, ct: ct);
     }
 
     public async Task AddOrUpdateSubscriptionAsync(string url, string? customName = null, string? existingId = null)
@@ -423,17 +459,35 @@ public sealed class VpnEngineController : IVpnEngineController
         if (string.IsNullOrWhiteSpace(url)) return;
         StatusMessageChanged?.Invoke("Fetching subscription…");
         var result = await _subscriptionService.FetchAsync(url, existingId, customName);
+        var prevSelected = SelectedProfile;
         _state.Subscriptions.RemoveAll(s => s.Id == result.Group.Id);
         _state.Subscriptions.Insert(0, result.Group);
 
         _state.Profiles.RemoveAll(p => p.SubscriptionId == result.Group.Id);
         _state.Profiles.AddRange(result.Profiles);
 
-        if (SelectedProfile == null && result.Profiles.Count > 0)
+        if (prevSelected != null)
+        {
+            if (_state.Profiles.All(p => p.Id != prevSelected.Id))
+            {
+                var matched = result.Profiles.FirstOrDefault(p =>
+                        string.Equals(p.Name, prevSelected.Name, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(p.Server, prevSelected.Server, StringComparison.OrdinalIgnoreCase) &&
+                        p.Port == prevSelected.Port &&
+                        p.Protocol == prevSelected.Protocol)
+                    ?? result.Profiles.FirstOrDefault(p =>
+                        string.Equals(p.Server, prevSelected.Server, StringComparison.OrdinalIgnoreCase) &&
+                        p.Port == prevSelected.Port &&
+                        p.Protocol == prevSelected.Protocol);
+                _state.Settings.SelectedProfileId = (matched ?? result.Profiles.FirstOrDefault() ?? _state.Profiles.FirstOrDefault())?.Id;
+            }
+        }
+        else if (result.Profiles.Count > 0)
         {
             _state.Settings.SelectedProfileId = result.Profiles[0].Id;
         }
 
+        EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
         SaveAndNotify();
         RefreshPreviewConfig();
         StatusMessageChanged?.Invoke($"Updated '{result.Group.Name}' ({result.Profiles.Count} servers).");
@@ -456,6 +510,7 @@ public sealed class VpnEngineController : IVpnEngineController
         {
             _state.Settings.SelectedProfileId = _state.Profiles.FirstOrDefault()?.Id;
         }
+        EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
         SaveAndNotify();
         RefreshPreviewConfig();
     }
@@ -547,9 +602,38 @@ public sealed class VpnEngineController : IVpnEngineController
 
     public void UpdateSettings(Action<AppSettings> mutate)
     {
+        var prevEngine = _state.Settings.Engine;
+        var prevTun = _state.Settings.TunMode;
+        var prevRouting = _state.Settings.RoutingMode;
+        var prevRemoteDns = _state.Settings.RemoteDns;
+        var prevDirectDns = _state.Settings.DirectDns;
+        var prevAutoFailover = _state.Settings.AutoFailover;
+        var prevTlsFragment = _state.Settings.EnableTlsFragment;
+        var prevMixedPort = _state.Settings.MixedPort;
+        var prevClashPort = _state.Settings.ClashApiPort;
+
         mutate(_state.Settings);
+        EnsureCompatibleEngineForProfile(SelectedProfile, notifyIfSwitched: true);
         SaveAndNotify();
         RefreshPreviewConfig();
+
+        bool requiresReload =
+            prevEngine != _state.Settings.Engine ||
+            prevTun != _state.Settings.TunMode ||
+            prevRouting != _state.Settings.RoutingMode ||
+            !string.Equals(prevRemoteDns, _state.Settings.RemoteDns, StringComparison.Ordinal) ||
+            !string.Equals(prevDirectDns, _state.Settings.DirectDns, StringComparison.Ordinal) ||
+            prevAutoFailover != _state.Settings.AutoFailover ||
+            prevTlsFragment != _state.Settings.EnableTlsFragment ||
+            prevMixedPort != _state.Settings.MixedPort ||
+            prevClashPort != _state.Settings.ClashApiPort;
+
+        if (requiresReload && _connectionState != VpnConnectionState.Disconnected)
+        {
+            _userRequestedDisconnect = false;
+            CancelActiveSession();
+            _ = Task.Run(() => StartCoreInternalAsync(isReconnect: true));
+        }
     }
 
     public async Task<string> DownloadCoreAsync()
@@ -572,12 +656,19 @@ public sealed class VpnEngineController : IVpnEngineController
             return;
         }
 
+        if (EnsureCompatibleEngineForProfile(profile, notifyIfSwitched: true))
+        {
+            SaveAndNotify();
+            RefreshPreviewConfig();
+        }
+
         bool needProxyFallbackRetry = false;
+        var (gen, sessionToken) = BeginNewSession();
 
         await _lifecycleLock.WaitAsync();
         try
         {
-            if (_userRequestedDisconnect) return;
+            if (_userRequestedDisconnect || sessionToken.IsCancellationRequested) return;
 
             _isStartingOrReconnecting = true;
             SetConnectionState(isReconnect ? VpnConnectionState.Reconnecting : VpnConnectionState.Connecting);
@@ -593,24 +684,28 @@ public sealed class VpnEngineController : IVpnEngineController
             if (corePath == null)
             {
                 LogReceived?.Invoke($"[ENGINE] {engineLabel} core missing; downloading…");
-                corePath = await _coreRunner.DownloadCoreAsync(activeEngine, msg => LogReceived?.Invoke($"[CORE] {msg}"));
+                corePath = await _coreRunner.DownloadCoreAsync(activeEngine, msg => LogReceived?.Invoke($"[CORE] {msg}"), sessionToken);
                 DataChanged?.Invoke();
             }
 
-            // Pick diverse healthy backup profiles for native sing-box urltest auto-failover
+            // Pick diverse healthy backup profiles for failover pool
             var backups = SelectDiverseBackups(profile);
             var candidateNodes = new List<ServerProfile> { profile };
             candidateNodes.AddRange(backups);
 
-            // Resolve server hostnames via OS native DNS & detect active physical DNS so sing-box never stalls
-            var resolvedHosts = await NetworkDiagnosticsService.ResolveServerHostsAsync(candidateNodes, timeoutMs: 1500);
+            // Resolve server hostnames via OS native DNS & detect active physical DNS so core never stalls
+            var resolvedHosts = await NetworkDiagnosticsService.ResolveServerHostsAsync(candidateNodes, timeoutMs: 1500, ct: sessionToken);
             var detectedDns = NetworkDiagnosticsService.GetPhysicalDnsServer();
 
-            _activeMixedPort = NetworkDiagnosticsService.FindAvailablePort(_state.Settings.MixedPort > 0 ? _state.Settings.MixedPort : 10808);
+            var preferredMixedPort = _state.Settings.MixedPort > 0 ? _state.Settings.MixedPort : 10808;
+            _activeMixedPort = activeEngine == CoreEngine.Xray
+                ? NetworkDiagnosticsService.FindAvailablePortPair(preferredMixedPort)
+                : NetworkDiagnosticsService.FindAvailablePort(preferredMixedPort);
+
             _activeClashPort = NetworkDiagnosticsService.FindAvailablePort(_state.Settings.ClashApiPort > 0 ? _state.Settings.ClashApiPort : 19090);
-            if (_activeClashPort == _activeMixedPort)
+            if (_activeClashPort == _activeMixedPort || (activeEngine == CoreEngine.Xray && _activeClashPort == _activeMixedPort + 1))
             {
-                _activeClashPort = NetworkDiagnosticsService.FindAvailablePort(_activeMixedPort + 1);
+                _activeClashPort = NetworkDiagnosticsService.FindAvailablePort(_activeMixedPort + 2);
             }
 
             bool effectiveTunMode = activeEngine == CoreEngine.SingBox && !forceProxyFallback && _state.Settings.TunMode;
@@ -633,6 +728,7 @@ public sealed class VpnEngineController : IVpnEngineController
                 AutoReconnect = _state.Settings.AutoReconnect,
                 AutoFailover = _state.Settings.AutoFailover,
                 KillSwitch = _state.Settings.KillSwitch,
+                EnableTlsFragment = _state.Settings.EnableTlsFragment,
                 BypassDomains = _state.Settings.BypassDomains,
                 BypassApps = _state.Settings.BypassApps
             };
@@ -655,6 +751,11 @@ public sealed class VpnEngineController : IVpnEngineController
             _storage.WriteActiveConfig(json);
 
             var (ok, msg) = await _coreRunner.StartAsync(corePath, _storage.ActiveConfigPath, effectiveTunMode, activeEngine);
+            if (_userRequestedDisconnect || sessionToken.IsCancellationRequested)
+            {
+                _coreRunner.Stop();
+                return;
+            }
             if (!ok)
             {
                 if (effectiveTunMode)
@@ -680,12 +781,12 @@ public sealed class VpnEngineController : IVpnEngineController
             if (effectiveTunMode)
             {
                 bool ready = false;
-                for (int i = 0; i < 12 && !ready && !_userRequestedDisconnect; i++)
+                for (int i = 0; i < 12 && !ready && !_userRequestedDisconnect && !sessionToken.IsCancellationRequested; i++)
                 {
-                    await Task.Delay(200);
-                    ready = await _clashApi.IsReadyAsync(_activeClashPort);
+                    await Task.Delay(200, sessionToken);
+                    ready = await _clashApi.IsReadyAsync(_activeClashPort, sessionToken);
                 }
-                if (!ready && !_coreRunner.IsRunning && !_userRequestedDisconnect)
+                if (!ready && !_coreRunner.IsRunning && !_userRequestedDisconnect && !sessionToken.IsCancellationRequested)
                 {
                     LogReceived?.Invoke("[WATCHDOG] Elevated TUN exited during startup; falling back to System Proxy mode…");
                     needProxyFallbackRetry = true;
@@ -695,7 +796,7 @@ public sealed class VpnEngineController : IVpnEngineController
 
             if (!effectiveTunMode)
             {
-                _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains);
+                _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains, _state.Settings.RoutingMode);
                 if (_state.Settings.KillSwitch)
                 {
                     _killSwitchAdapter.Arm(resolvedHosts.Values.SelectMany(v => v).FirstOrDefault(), tunMode: false);
@@ -714,6 +815,7 @@ public sealed class VpnEngineController : IVpnEngineController
 
             _connectedAtUtc = DateTime.UtcNow;
             _lastWatchdogTickUtc = DateTime.UtcNow;
+            _lastHealthProbeUtc = DateTime.UtcNow;
             _lastTotalUp = 0;
             _lastTotalDown = 0;
             _consecutiveHealthFailures = 0;
@@ -735,44 +837,66 @@ public sealed class VpnEngineController : IVpnEngineController
             // Post-connect verification: if primary stalls right after connect, auto-rotate to fastest reachable node
             _ = Task.Run(async () =>
             {
-                await Task.Delay(1500);
-                if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-                var d = await ProbeActiveTunnelDelayAsync(timeoutMs: 5000);
-                if (d <= 0 && !_userRequestedDisconnect && _connectionState == VpnConnectionState.Connected)
+                try
                 {
-                    await Task.Delay(1200);
-                    if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-                    d = await ProbeActiveTunnelDelayAsync(timeoutMs: 5000);
-                }
-                if (d > 0)
-                {
-                    _telemetry.LatencyMs = d;
-                    TelemetryUpdated?.Invoke(_telemetry);
-                    if (!_updateCheckCompleted)
+                    await Task.Delay(1500, sessionToken);
+                    if (sessionToken.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                        _userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+
+                    var d = await ProbeActiveTunnelDelayAsync(timeoutMs: 5000, ct: sessionToken);
+                    if (d <= 0 && !sessionToken.IsCancellationRequested && Interlocked.Read(ref _connectionGeneration) == gen &&
+                        !_userRequestedDisconnect && _connectionState == VpnConnectionState.Connected)
                     {
-                        await CheckForUpdatesAsync();
+                        await Task.Delay(1200, sessionToken);
+                        if (sessionToken.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                            _userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+                        d = await ProbeActiveTunnelDelayAsync(timeoutMs: 5000, ct: sessionToken);
+                    }
+
+                    if (sessionToken.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                        _userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+
+                    if (d > 0)
+                    {
+                        _telemetry.LatencyMs = d;
+                        TelemetryUpdated?.Invoke(_telemetry);
+                        if (!_updateCheckCompleted)
+                        {
+                            await CheckForUpdatesAsync(sessionToken);
+                        }
+                    }
+                    else if (_state.Settings.AutoReconnect && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
+                    {
+                        LogReceived?.Invoke("[WATCHDOG] Active pool unresponsive; scanning servers for fastest reachable node…");
+                        await PingService.PingAllAsync(_state.Profiles, ct: sessionToken);
+                        if (sessionToken.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                            _userRequestedDisconnect) return;
+
+                        var fastestAlive = _state.Profiles
+                            .Where(p => p.Id != profile.Id && p.LatencyMs is > 0)
+                            .OrderBy(p => p.LatencyMs!.Value)
+                            .FirstOrDefault();
+                        if (fastestAlive != null)
+                        {
+                            _state.Settings.SelectedProfileId = fastestAlive.Id;
+                            EnsureCompatibleEngineForProfile(fastestAlive, notifyIfSwitched: true);
+                            SaveAndNotify();
+                            RefreshPreviewConfig();
+                        }
+                        await TriggerAutoReconnectAsync("Primary unreachable on current network", gen, sessionToken);
                     }
                 }
-                else if (_state.Settings.AutoReconnect && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
-                {
-                    LogReceived?.Invoke("[WATCHDOG] Active pool unresponsive; scanning servers for fastest reachable node…");
-                    await PingService.PingAllAsync(_state.Profiles);
-                    var fastestAlive = _state.Profiles
-                        .Where(p => p.Id != profile.Id && p.LatencyMs is > 0)
-                        .OrderBy(p => p.LatencyMs!.Value)
-                        .FirstOrDefault();
-                    if (fastestAlive != null)
-                    {
-                        _state.Settings.SelectedProfileId = fastestAlive.Id;
-                        SaveAndNotify();
-                    }
-                    await TriggerAutoReconnectAsync("Primary unreachable on current network");
-                }
-            });
+                catch (OperationCanceledException) { }
+            }, sessionToken);
+        }
+        catch (OperationCanceledException)
+        {
+            if (_userRequestedDisconnect) _coreRunner.Stop();
+            LogReceived?.Invoke("[ENGINE] Previous connection attempt superseded.");
         }
         catch (Exception ex)
         {
-            if (!forceProxyFallback && _state.Settings.TunMode)
+            if (!forceProxyFallback && _state.Settings.TunMode && _state.Settings.Engine == CoreEngine.SingBox)
             {
                 LogReceived?.Invoke($"[WATCHDOG] TUN initialization error ({ex.Message}); retrying via System Proxy…");
                 needProxyFallbackRetry = true;
@@ -796,7 +920,7 @@ public sealed class VpnEngineController : IVpnEngineController
             _lifecycleLock.Release();
         }
 
-        if (needProxyFallbackRetry && !_userRequestedDisconnect)
+        if (needProxyFallbackRetry && !_userRequestedDisconnect && !sessionToken.IsCancellationRequested)
         {
             await StartCoreInternalAsync(isReconnect: true, forceProxyFallback: true);
         }
@@ -806,10 +930,13 @@ public sealed class VpnEngineController : IVpnEngineController
     {
         if (_userRequestedDisconnect || _isStartingOrReconnecting) return;
 
-        LogReceived?.Invoke($"[WATCHDOG] sing-box exited unexpectedly (code {exitCode}).");
+        var gen = Interlocked.Read(ref _connectionGeneration);
+        var sessionCt = _sessionCts?.Token ?? CancellationToken.None;
+        var engineLabel = _state.Settings.Engine == CoreEngine.Xray ? "Xray" : "sing-box";
+        LogReceived?.Invoke($"[WATCHDOG] {engineLabel} exited unexpectedly (code {exitCode}).");
         if (_state.Settings.AutoReconnect)
         {
-            _ = TriggerAutoReconnectAsync("Core process stopped unexpectedly");
+            _ = TriggerAutoReconnectAsync("Core process stopped unexpectedly", gen, sessionCt);
         }
         else if (_state.Settings.KillSwitch)
         {
@@ -822,7 +949,7 @@ public sealed class VpnEngineController : IVpnEngineController
             _proxyAdapter.ClearProxy();
             _killSwitchAdapter.Disarm();
             SetConnectionState(VpnConnectionState.Disconnected);
-            StatusMessageChanged?.Invoke($"sing-box exited (code {exitCode}).");
+            StatusMessageChanged?.Invoke($"{engineLabel} exited (code {exitCode}).");
         }
     }
 
@@ -830,7 +957,7 @@ public sealed class VpnEngineController : IVpnEngineController
     {
         if (!tunMode && _activeMixedPort > 0)
         {
-            _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains);
+            _proxyAdapter.SetProxy("127.0.0.1", _activeMixedPort, _state.Settings.BypassDomains, _state.Settings.RoutingMode);
         }
         _killSwitchAdapter.Arm(null, tunMode);
         SetConnectionState(VpnConnectionState.Reconnecting);
@@ -844,140 +971,201 @@ public sealed class VpnEngineController : IVpnEngineController
         if ((DateTime.UtcNow - _lastNetworkChangeEventUtc).TotalSeconds < 4) return;
         _lastNetworkChangeEventUtc = DateTime.UtcNow;
 
-        LogReceived?.Invoke("[WATCHDOG] Network interface change detected; flushing stale sockets…");
+        var gen = Interlocked.Read(ref _connectionGeneration);
+        var sessionCt = _sessionCts?.Token ?? CancellationToken.None;
+        LogReceived?.Invoke("[WATCHDOG] Network interface change detected; refreshing tunnel sockets…");
         _ = Task.Run(async () =>
         {
-            var clashPort = ActiveClashPort;
-            await _clashApi.CloseAllConnectionsAsync(clashPort);
-            await Task.Delay(900);
-            if (_userRequestedDisconnect || _connectionState == VpnConnectionState.Disconnected) return;
-            var delay = await _clashApi.TestProxyDelayAsync(clashPort, timeoutMs: 3500);
-            if (delay <= 0 && _state.Settings.AutoReconnect)
+            try
             {
-                await TriggerAutoReconnectAsync("Network interface switched");
+                var isXray = _state.Settings.Engine == CoreEngine.Xray;
+                var clashPort = ActiveClashPort;
+                if (!isXray) await _clashApi.CloseAllConnectionsAsync(clashPort, sessionCt);
+                await Task.Delay(900, sessionCt);
+                if (sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                    _userRequestedDisconnect || _connectionState == VpnConnectionState.Disconnected) return;
+                var delay = await ProbeActiveTunnelDelayAsync(timeoutMs: 3500, ct: sessionCt);
+                if (sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                    _userRequestedDisconnect || _connectionState == VpnConnectionState.Disconnected) return;
+                if (delay <= 0 && _state.Settings.AutoReconnect)
+                {
+                    await TriggerAutoReconnectAsync("Network interface switched", gen, sessionCt);
+                }
+                else if (delay > 0)
+                {
+                    _telemetry.LatencyMs = delay;
+                    TelemetryUpdated?.Invoke(_telemetry);
+                    LogReceived?.Invoke($"[WATCHDOG] Soft recovery succeeded ({delay} ms).");
+                }
             }
-            else if (delay > 0)
-            {
-                _telemetry.LatencyMs = delay;
-                TelemetryUpdated?.Invoke(_telemetry);
-                LogReceived?.Invoke($"[WATCHDOG] Soft recovery succeeded ({delay} ms).");
-            }
+            catch (OperationCanceledException) { }
         });
     }
 
     private async void OnWatchdogTick(object? state)
     {
-        if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-
-        var now = DateTime.UtcNow;
-        var drift = (now - _lastWatchdogTickUtc).TotalSeconds;
-        _lastWatchdogTickUtc = now;
-
-        var clashPort = ActiveClashPort;
-        var isXray = _state.Settings.Engine == CoreEngine.Xray;
-
-        // Detect OS sleep/hibernate wake-up: try soft socket flush first
-        if (drift > 12 && _state.Settings.AutoReconnect)
+        if (Interlocked.CompareExchange(ref _watchdogRunning, 1, 0) != 0) return;
+        try
         {
-            LogReceived?.Invoke($"[WATCHDOG] System wake detected ({drift:0}s pause); refreshing tunnel sockets…");
-            if (!isXray) await _clashApi.CloseAllConnectionsAsync(clashPort);
-            await Task.Delay(800);
-            var wakeProbe = await ProbeActiveTunnelDelayAsync(timeoutMs: 3500);
-            if (wakeProbe <= 0)
+            if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+
+            var gen = Interlocked.Read(ref _connectionGeneration);
+            var sessionCt = _sessionCts?.Token ?? CancellationToken.None;
+            var now = DateTime.UtcNow;
+            var drift = (now - _lastWatchdogTickUtc).TotalSeconds;
+            _lastWatchdogTickUtc = now;
+
+            var clashPort = ActiveClashPort;
+            var isXray = _state.Settings.Engine == CoreEngine.Xray;
+
+            // Detect OS sleep/hibernate wake-up: try soft socket flush first
+            if (drift > 12 && _state.Settings.AutoReconnect)
             {
-                await TriggerAutoReconnectAsync("System resumed from sleep");
+                LogReceived?.Invoke($"[WATCHDOG] System wake detected ({drift:0}s pause); refreshing tunnel sockets…");
+                if (!isXray) await _clashApi.CloseAllConnectionsAsync(clashPort, sessionCt);
+                await Task.Delay(800, sessionCt);
+                if (sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                    _userRequestedDisconnect) return;
+                var wakeProbe = await ProbeActiveTunnelDelayAsync(timeoutMs: 3500, ct: sessionCt);
+                if (wakeProbe <= 0 && !sessionCt.IsCancellationRequested &&
+                    Interlocked.Read(ref _connectionGeneration) == gen && !_userRequestedDisconnect)
+                {
+                    await TriggerAutoReconnectAsync("System resumed from sleep", gen, sessionCt);
+                }
+                return;
             }
-            return;
-        }
 
-        // Poll traffic stats from Clash API (sing-box) or update uptime (xray)
-        if (!isXray)
-        {
-            var snap = await _clashApi.GetTrafficSnapshotAsync(clashPort);
-            if (snap != null)
+            // Poll traffic stats from Clash API (sing-box) or update uptime (xray)
+            if (!isXray)
             {
-                var upDiff = _lastTotalUp > 0 ? Math.Max(0, snap.TotalUpBytes - _lastTotalUp) : 0;
-                var downDiff = _lastTotalDown > 0 ? Math.Max(0, snap.TotalDownBytes - _lastTotalDown) : 0;
-                _lastTotalUp = snap.TotalUpBytes;
-                _lastTotalDown = snap.TotalDownBytes;
+                var snap = await _clashApi.GetTrafficSnapshotAsync(clashPort, sessionCt);
+                if (snap != null)
+                {
+                    var upDiff = _lastTotalUp > 0 ? Math.Max(0, snap.TotalUpBytes - _lastTotalUp) : 0;
+                    var downDiff = _lastTotalDown > 0 ? Math.Max(0, snap.TotalDownBytes - _lastTotalDown) : 0;
+                    _lastTotalUp = snap.TotalUpBytes;
+                    _lastTotalDown = snap.TotalDownBytes;
 
-                _telemetry.UploadBps = upDiff;
-                _telemetry.DownloadBps = downDiff;
-                _telemetry.TotalUpBytes = snap.TotalUpBytes;
-                _telemetry.TotalDownBytes = snap.TotalDownBytes;
-                _telemetry.ActiveConnections = snap.ActiveConnections;
+                    _telemetry.UploadBps = upDiff;
+                    _telemetry.DownloadBps = downDiff;
+                    _telemetry.TotalUpBytes = snap.TotalUpBytes;
+                    _telemetry.TotalDownBytes = snap.TotalDownBytes;
+                    _telemetry.ActiveConnections = snap.ActiveConnections;
+                    _telemetry.Uptime = now - _connectedAtUtc;
+                    _telemetry.ReconnectCount = _reconnectAttempts;
+                    TelemetryUpdated?.Invoke(_telemetry);
+                }
+            }
+            else
+            {
                 _telemetry.Uptime = now - _connectedAtUtc;
                 _telemetry.ReconnectCount = _reconnectAttempts;
                 TelemetryUpdated?.Invoke(_telemetry);
             }
-        }
-        else
-        {
-            _telemetry.Uptime = now - _connectedAtUtc;
-            _telemetry.ReconnectCount = _reconnectAttempts;
-            TelemetryUpdated?.Invoke(_telemetry);
-        }
 
-        // Every 12 seconds, run dual-stage health probe so transient packet loss never drops VPN
-        var uptimeSec = (int)(now - _connectedAtUtc).TotalSeconds;
-        if (uptimeSec > 5 && uptimeSec % 12 == 0)
-        {
-            var probe = await ProbeActiveTunnelDelayAsync(timeoutMs: 4000);
-            if (probe <= 0)
+            // Every 12 seconds, run dual-stage health probe so transient packet loss never drops VPN
+            if ((now - _connectedAtUtc).TotalSeconds > 5 && (now - _lastHealthProbeUtc).TotalSeconds >= 12)
             {
-                await Task.Delay(1200);
-                if (_userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
-                probe = await ProbeActiveTunnelDelayAsync(timeoutMs: 4000);
-            }
-
-            if (probe > 0)
-            {
-                _consecutiveHealthFailures = 0;
-                _telemetry.LatencyMs = probe;
-                TelemetryUpdated?.Invoke(_telemetry);
-            }
-            else
-            {
-                _consecutiveHealthFailures++;
-                LogReceived?.Invoke($"[WATCHDOG] Health probe failed ({_consecutiveHealthFailures}/2); flushing stale sockets…");
-                await _clashApi.CloseAllConnectionsAsync(clashPort);
-                if (_consecutiveHealthFailures >= 2 && _state.Settings.AutoReconnect)
+                _lastHealthProbeUtc = now;
+                var probe = await ProbeActiveTunnelDelayAsync(timeoutMs: 4000, ct: sessionCt);
+                if (probe <= 0 && !sessionCt.IsCancellationRequested && Interlocked.Read(ref _connectionGeneration) == gen)
                 {
-                    await TriggerAutoReconnectAsync("Tunnel health check stalled");
+                    await Task.Delay(1200, sessionCt);
+                    if (sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                        _userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+                    probe = await ProbeActiveTunnelDelayAsync(timeoutMs: 4000, ct: sessionCt);
+                }
+
+                if (sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != gen ||
+                    _userRequestedDisconnect || _connectionState != VpnConnectionState.Connected) return;
+
+                if (probe > 0)
+                {
+                    _consecutiveHealthFailures = 0;
+                    _telemetry.LatencyMs = probe;
+                    TelemetryUpdated?.Invoke(_telemetry);
+                }
+                else
+                {
+                    _consecutiveHealthFailures++;
+                    if (_consecutiveHealthFailures < 2)
+                    {
+                        LogReceived?.Invoke($"[WATCHDOG] Health probe missed ({_consecutiveHealthFailures}/2); retrying next cycle without interrupting active connections.");
+                    }
+                    else
+                    {
+                        LogReceived?.Invoke($"[WATCHDOG] Health probe failed ({_consecutiveHealthFailures}/2); flushing stale sockets…");
+                        if (!isXray) await _clashApi.CloseAllConnectionsAsync(clashPort, sessionCt);
+                        if (_state.Settings.AutoReconnect)
+                        {
+                            await TriggerAutoReconnectAsync("Tunnel health check stalled", gen, sessionCt);
+                        }
+                    }
                 }
             }
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogReceived?.Invoke($"[WATCHDOG] Tick error: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _watchdogRunning, 0);
+        }
     }
 
-    private async Task TriggerAutoReconnectAsync(string reason)
+    private async Task TriggerAutoReconnectAsync(string reason, long expectedGen, CancellationToken sessionCt)
     {
-        if (_userRequestedDisconnect || _isStartingOrReconnecting) return;
+        if (_userRequestedDisconnect || _isStartingOrReconnecting ||
+            sessionCt.IsCancellationRequested || Interlocked.Read(ref _connectionGeneration) != expectedGen)
+            return;
 
-        _reconnectAttempts++;
-        var backoffMs = Math.Min(10000, 1000 * (int)Math.Pow(2, Math.Min(3, _reconnectAttempts - 1)));
-        LogReceived?.Invoke($"[WATCHDOG] Reconnecting ({reason}) in {backoffMs}ms…");
-        SetConnectionState(VpnConnectionState.Reconnecting);
-        StatusMessageChanged?.Invoke($"Connection interrupted ({reason}). Reconnecting…");
-
-        await Task.Delay(backoffMs);
-        if (_userRequestedDisconnect) return;
-
-        // If repeated reconnects fail and AutoFailover is enabled, rotate to fastest reachable backup
-        if (_reconnectAttempts >= 3 && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
+        if (Interlocked.CompareExchange(ref _reconnectPending, 1, 0) != 0) return;
+        try
         {
-            var backup = _state.Profiles
-                .Where(p => p.Id != SelectedProfile?.Id)
-                .OrderBy(p => p.LatencyMs is > 0 ? p.LatencyMs.Value : int.MaxValue)
-                .FirstOrDefault();
-            if (backup != null)
-            {
-                LogReceived?.Invoke($"[WATCHDOG] Rotating to backup server: {backup.Name}");
-                _state.Settings.SelectedProfileId = backup.Id;
-                SaveAndNotify();
-            }
-        }
+            _reconnectAttempts++;
+            var backoffMs = Math.Min(10000, 1000 * (int)Math.Pow(2, Math.Min(3, _reconnectAttempts - 1)));
+            LogReceived?.Invoke($"[WATCHDOG] Reconnecting ({reason}) in {backoffMs}ms…");
+            SetConnectionState(VpnConnectionState.Reconnecting);
+            StatusMessageChanged?.Invoke($"Connection interrupted ({reason}). Reconnecting…");
 
-        await StartCoreInternalAsync(isReconnect: true);
+            try
+            {
+                await Task.Delay(backoffMs, sessionCt);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (_userRequestedDisconnect || sessionCt.IsCancellationRequested ||
+                Interlocked.Read(ref _connectionGeneration) != expectedGen)
+                return;
+
+            // If repeated reconnects fail and AutoFailover is enabled, rotate to fastest reachable backup
+            if (_reconnectAttempts >= 3 && _state.Settings.AutoFailover && _state.Profiles.Count > 1)
+            {
+                var backup = _state.Profiles
+                    .Where(p => p.Id != SelectedProfile?.Id)
+                    .OrderBy(p => p.LatencyMs is > 0 ? p.LatencyMs.Value : int.MaxValue)
+                    .FirstOrDefault();
+                if (backup != null)
+                {
+                    LogReceived?.Invoke($"[WATCHDOG] Rotating to backup server: {backup.Name}");
+                    _state.Settings.SelectedProfileId = backup.Id;
+                    EnsureCompatibleEngineForProfile(backup, notifyIfSwitched: true);
+                    SaveAndNotify();
+                    RefreshPreviewConfig();
+                }
+            }
+
+            await StartCoreInternalAsync(isReconnect: true);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _reconnectPending, 0);
+        }
     }
 
     private void ApplyBypassChangesIfConnected()
@@ -986,6 +1174,7 @@ public sealed class VpnEngineController : IVpnEngineController
         _ = Task.Run(async () =>
         {
             _userRequestedDisconnect = false;
+            CancelActiveSession();
             await StartCoreInternalAsync(isReconnect: true);
         });
     }
@@ -1013,6 +1202,55 @@ public sealed class VpnEngineController : IVpnEngineController
         return picked;
     }
 
+    private (long Generation, CancellationToken Token) BeginNewSession()
+    {
+        var gen = Interlocked.Increment(ref _connectionGeneration);
+        var nextCts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _sessionCts, nextCts);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch { }
+            try { prev.Dispose(); } catch { }
+        }
+        return (gen, nextCts.Token);
+    }
+
+    private void CancelActiveSession()
+    {
+        Interlocked.Increment(ref _connectionGeneration);
+        var prev = Interlocked.Exchange(ref _sessionCts, null);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch { }
+            try { prev.Dispose(); } catch { }
+        }
+    }
+
+    private bool EnsureCompatibleEngineForProfile(ServerProfile? profile, bool notifyIfSwitched)
+    {
+        if (profile == null || _state.Settings.Engine != CoreEngine.Xray)
+            return false;
+
+        if (XrayConfigGenerator.IsSupported(profile))
+        {
+            try
+            {
+                _ = XrayConfigGenerator.Generate(profile, _state.Settings);
+                return false;
+            }
+            catch { }
+        }
+
+        _state.Settings.Engine = CoreEngine.SingBox;
+        if (notifyIfSwitched)
+        {
+            var notice = $"Switched core engine to sing-box ({profile.ProtocolBadge} is not supported by Xray-core).";
+            StatusMessageChanged?.Invoke(notice);
+            LogReceived?.Invoke($"[ENGINE] {notice}");
+        }
+        return true;
+    }
+
     private void RefreshPreviewConfig()
     {
         if (SelectedProfile == null)
@@ -1020,9 +1258,21 @@ public sealed class VpnEngineController : IVpnEngineController
             _activeConfigJson = string.Empty;
             return;
         }
-        _activeConfigJson = _state.Settings.Engine == CoreEngine.Xray
-            ? XrayConfigGenerator.Generate(SelectedProfile, _state.Settings)
-            : SingBoxConfigGenerator.Generate(SelectedProfile, _state.Settings, SelectDiverseBackups(SelectedProfile));
+        if (_state.Settings.Engine == CoreEngine.Xray)
+        {
+            try
+            {
+                if (XrayConfigGenerator.IsSupported(SelectedProfile))
+                {
+                    _activeConfigJson = XrayConfigGenerator.Generate(SelectedProfile, _state.Settings);
+                    return;
+                }
+            }
+            catch { }
+
+            _state.Settings.Engine = CoreEngine.SingBox;
+        }
+        _activeConfigJson = SingBoxConfigGenerator.Generate(SelectedProfile, _state.Settings, SelectDiverseBackups(SelectedProfile));
     }
 
     private void SetConnectionState(VpnConnectionState next)
@@ -1040,6 +1290,7 @@ public sealed class VpnEngineController : IVpnEngineController
     public void Dispose()
     {
         _userRequestedDisconnect = true;
+        CancelActiveSession();
         _watchdogTimer.Dispose();
         _networkChangeSource.Dispose();
         _coreRunner.Dispose();

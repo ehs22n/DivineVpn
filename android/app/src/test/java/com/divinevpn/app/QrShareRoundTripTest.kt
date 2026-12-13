@@ -11,6 +11,7 @@ import com.divinevpn.app.parser.QrCodeCodec
 import com.divinevpn.app.parser.ShareLinkParser
 import com.divinevpn.app.parser.ShareLinkSerializer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -131,21 +132,26 @@ class QrShareRoundTripTest {
 
     @Test
     fun appSettingsHotspotSharePersistsInJson() {
+        val defaults = AppSettings()
+        assertFalse(defaults.enableTlsFragment)
+
         val original = AppSettings(
             mixedPort = 10888,
+            enableTlsFragment = true,
             shareVpnOnHotspot = true,
             bypassDomains = listOf(BypassDomainRule(pattern = "example.ir", includeSubdomains = true)),
             bypassedPackages = setOf("com.example.bank")
         )
         val roundTripped = AppSettings.fromJson(original.toJson())
         assertTrue(roundTripped.shareVpnOnHotspot)
+        assertTrue(roundTripped.enableTlsFragment)
         assertEquals(10888, roundTripped.mixedPort)
         assertEquals(1, roundTripped.bypassDomains.size)
         assertTrue(roundTripped.bypassedPackages.contains("com.example.bank"))
     }
 
     @Test
-    fun androidConfigGeneratesPreResolvedHostsAndTlsFragment() {
+    fun androidConfigGeneratesPreResolvedHostsAndOptionalTlsFragment() {
         val links = """
             vless://a3276a28-2be5-4d29-a20b-24bdde72e75d@185.79.158.169:9090?encryption=none&security=reality&type=tcp&sni=www.jetbrains.com&fp=chrome&pbk=KcG0J5yvtAz1PesJQhEEOYvwXTByLW3eYDUdNbEgC2k&sid=6479e7998e395eb9#Germany-Reality
             vless://a3276a28-2be5-4d29-a20b-24bdde72e75d@static.224.138.28.2.clients.your-server.de:8443?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=static.241.103.99.91.clients.your-server.de&fp=chrome&alpn=h2%2Chttp%2F1.1#Germany-Direct
@@ -155,7 +161,7 @@ class QrShareRoundTripTest {
 
         val json = SingBoxConfigGenerator.generate(
             profile = profiles[1],
-            settings = AppSettings(autoFailover = true),
+            settings = AppSettings(autoFailover = true, enableTlsFragment = true),
             failoverBackups = profiles,
             preResolvedHosts = mapOf("static.224.138.28.2.clients.your-server.de" to listOf("2.28.138.224")),
             detectedDirectDns = "5.200.200.200"
@@ -164,8 +170,18 @@ class QrShareRoundTripTest {
         assertTrue(json.contains("\"dns-hosts\""))
         assertTrue(json.contains("\"domain_resolver\": \"dns-hosts\""))
         assertTrue(json.contains("\"fragment\": true"))
+        assertTrue(json.contains("\"tcp_fast_open\": false"))
         assertTrue(json.contains("\"5.200.200.200\""))
-        assertTrue(json.contains("\"urltest\""))
+        assertTrue(json.contains("\"selector\""))
+        assertTrue(json.contains("\"node-primary\""))
+        assertFalse(json.contains("\"urltest\""))
+
+        val defaultJson = SingBoxConfigGenerator.generate(
+            profile = profiles[1],
+            settings = AppSettings(autoFailover = true),
+            failoverBackups = profiles
+        )
+        assertFalse(defaultJson.contains("\"fragment\": true"))
     }
 
     @Test

@@ -272,7 +272,7 @@ public class ParserAndConfigTests
             ["static.224.138.28.2.clients.your-server.de"] = ["2.28.138.224"]
         };
 
-        var settings = new AppSettings { TunMode = true, AutoFailover = true };
+        var settings = new AppSettings { TunMode = true, AutoFailover = true, EnableTlsFragment = true };
         var json = SingBoxConfigGenerator.Generate(
             profiles[1],
             settings,
@@ -284,7 +284,21 @@ public class ParserAndConfigTests
         Assert.Contains("\"dns-hosts\"", json);
         Assert.Contains("\"domain_resolver\": \"dns-hosts\"", json);
         Assert.Contains("\"fragment\": true", json);
+        Assert.Contains("\"tcp_fast_open\": false", json);
+        Assert.Contains("\"type\": \"selector\"", json);
+        Assert.Contains("\"default\": \"node-primary\"", json);
+        Assert.DoesNotContain("\"urltest\"", json);
+        Assert.Contains("\"DivineVpn.exe\"", json);
         Assert.Contains("\"5.200.200.200\"", json);
+
+        var defaultSettingsJson = SingBoxConfigGenerator.Generate(
+            profiles[1],
+            new AppSettings { TunMode = true, AutoFailover = true },
+            profiles,
+            androidMode: false,
+            preResolvedHosts: preResolved);
+        Assert.DoesNotContain("\"fragment\": true", defaultSettingsJson);
+        Assert.False(new AppSettings().EnableTlsFragment);
 
         if (singBoxExe != null)
         {
@@ -469,27 +483,250 @@ public class ParserAndConfigTests
     }
 
     [Fact]
-    public void DivinePayloadEncryptsDecryptsAndRejectsTampering()
+    public void PlaintextParsingPreservesXhttpAndSanitizesLegacyDivineLinks()
     {
-        const string plainBatch = """
-            vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?flow=xtls-rprx-vision&security=reality&sni=cdn.jsdelivr.net&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd#Reality-Node
-            vless://11111111-2222-3333-4444-555555555555@cdn.example.com:443?type=ws&path=/ws&host=cdn.example.com&security=tls&sni=cdn.example.com#WS-CDN
+        const string xhttpLink = "vless://11111111-2222-3333-4444-555555555555@xhttp.example.com:443?type=xhttp&path=%2Fxh&host=cdn.example.com&security=tls&sni=cdn.example.com#XHTTP-Node";
+        const string splitHttpLink = "vless://11111111-2222-3333-4444-555555555555@split.example.com:443?type=splithttp&path=%2Fsh&host=cdn.example.com&security=tls&sni=cdn.example.com#SplitHTTP-Node";
+
+        var parsed = ShareLinkParser.ParseMany($"{xhttpLink}\n{splitHttpLink}");
+        Assert.Equal(2, parsed.Count);
+        Assert.Equal("xhttp", parsed[0].Network);
+        Assert.Equal("xhttp", parsed[1].Network);
+        Assert.DoesNotContain("divine://", parsed[0].RawShareLink, StringComparison.OrdinalIgnoreCase);
+
+        var xrayJson = XrayConfigGenerator.Generate(parsed[0], new AppSettings { Engine = CoreEngine.Xray });
+        Assert.Contains("\"network\": \"xhttp\"", xrayJson);
+        Assert.Contains("\"xhttpSettings\"", xrayJson);
+        Assert.Contains("\"domainStrategy\": \"AsIs\"", xrayJson);
+
+        // Legacy divine:// rawShareLink must be ignored and replaced with standard plaintext URI
+        var legacyProfile = new ServerProfile
+        {
+            Name = "Legacy-VLESS",
+            Protocol = ProxyProtocol.Vless,
+            Server = "vpn.example.com",
+            Port = 443,
+            Uuid = "11111111-2222-3333-4444-555555555555",
+            Network = "xhttp",
+            Path = "/xh",
+            Host = "cdn.example.com",
+            Security = "reality",
+            Sni = "www.microsoft.com",
+            Fingerprint = "chrome",
+            RealityPublicKey = "PUBKEY123",
+            RealityShortId = "abcd",
+            RealitySpiderX = "/spx",
+            RawShareLink = "divine://v1.LEGACY_ENCRYPTED_PAYLOAD"
+        };
+
+        var sanitized = ShareLinkSerializer.ToShareLink(legacyProfile);
+        Assert.StartsWith("vless://", sanitized);
+        Assert.DoesNotContain("divine://", sanitized, StringComparison.OrdinalIgnoreCase);
+
+        var reparsed = ShareLinkParser.ParseMany(sanitized);
+        Assert.Single(reparsed);
+        Assert.Equal("xhttp", reparsed[0].Network);
+        Assert.Equal("/xh", reparsed[0].Path);
+        Assert.Equal("/spx", reparsed[0].RealitySpiderX);
+        Assert.Equal("Legacy-VLESS", reparsed[0].Name);
+    }
+
+    [Fact]
+    public async Task XrayIncompatibleProfileSwitchesToSingBoxAndSelectionReconnects()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"divine-compat-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var hy2 = new ServerProfile
+            {
+                Id = "hy2-1",
+                Name = "HY2-Server",
+                Protocol = ProxyProtocol.Hysteria2,
+                Server = "hy2.example.com",
+                Port = 443,
+                Password = "pass"
+            };
+            var vless = new ServerProfile
+            {
+                Id = "vless-1",
+                Name = "VLESS-Server",
+                Protocol = ProxyProtocol.Vless,
+                Server = "127.0.0.1",
+                Port = 443,
+                Uuid = "11111111-2222-3333-4444-555555555555",
+                Security = "reality",
+                Sni = "www.microsoft.com",
+                RealityPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            };
+
+            Assert.False(XrayConfigGenerator.IsSupported(hy2));
+            Assert.True(XrayConfigGenerator.IsSupported(vless));
+
+            var storage = new StorageService(tempDir);
+            storage.Save(new AppStateData
+            {
+                Settings = new AppSettings { Engine = CoreEngine.Xray, SelectedProfileId = vless.Id },
+                Profiles = [vless, hy2]
+            });
+
+            var proxy = new FakeProxyAdapter();
+            var runner = new FakeCoreRunner();
+            using var engine = new VpnEngineController(
+                storage,
+                proxy,
+                runner,
+                new FakeNetworkSource(),
+                new FakeProcessDiscovery());
+
+            // Selecting an Xray-unsupported server auto-switches engine to SingBox cleanly
+            await engine.SelectServerAsync(hy2.Id);
+            Assert.Equal(CoreEngine.SingBox, engine.Settings.Engine);
+            Assert.Equal(hy2.Id, engine.SelectedProfile?.Id);
+            Assert.Contains("\"hysteria2\"", engine.ActiveConfigJson);
+
+            // AnyTls pre-resolved DNS uses dns-hosts
+            var anyTls = new ServerProfile
+            {
+                Name = "AnyTLS",
+                Protocol = ProxyProtocol.AnyTls,
+                Server = "any.example.com",
+                Port = 443,
+                Password = "pass"
+            };
+            var anyTlsJson = SingBoxConfigGenerator.Generate(
+                anyTls,
+                new AppSettings { AutoFailover = false },
+                preResolvedHosts: new Dictionary<string, string[]> { ["any.example.com"] = ["1.2.3.4"] });
+            Assert.Contains("\"domain_resolver\": \"dns-hosts\"", anyTlsJson);
+            Assert.DoesNotContain("\"domain_resolver\": \"dns-direct\"", anyTlsJson);
+
+            // Subscription-refresh style server replacement: selecting while Connected reconnects cleanly
+            await engine.SelectServerAsync(vless.Id);
+            await engine.ConnectAsync();
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            await engine.SelectServerAsync(hy2.Id);
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            Assert.Equal(hy2.Id, engine.SelectedProfile?.Id);
+            Assert.Equal(CoreEngine.SingBox, engine.Settings.Engine);
+            await engine.DisconnectAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task DesktopProxyAdapterRespectsRoutingModeBypassIranVsGlobal()
+    {
+        // Verify VpnEngineController passes RoutingMode to ISystemProxyAdapter.SetProxy
+        var tempDir = Path.Combine(Path.GetTempPath(), $"divine-routing-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var storage = new StorageService(tempDir);
+            storage.Save(new AppStateData
+            {
+                Settings = new AppSettings { RoutingMode = RoutingMode.Global, TunMode = false, SelectedProfileId = "s1" },
+                Profiles =
+                [
+                    new ServerProfile
+                    {
+                        Id = "s1",
+                        Name = "Test",
+                        Protocol = ProxyProtocol.Vless,
+                        Server = "127.0.0.1",
+                        Port = 443,
+                        Uuid = "11111111-2222-3333-4444-555555555555"
+                    }
+                ]
+            });
+
+            var proxy = new FakeProxyAdapter();
+            var runner = new FakeCoreRunner();
+            using var engine = new VpnEngineController(
+                storage,
+                proxy,
+                runner,
+                new FakeNetworkSource(),
+                new FakeProcessDiscovery());
+
+            await engine.ConnectAsync();
+            Assert.True(proxy.IsProxyActive);
+            Assert.Equal(RoutingMode.Global, proxy.LastRoutingMode);
+            await engine.DisconnectAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task SubscriptionRefreshPreservesSelectedProfileByTuple()
+    {
+        int port;
+        using (var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+        }
+
+        const string subBody = """
+            vless://11111111-2222-3333-4444-555555555555@one.example.com:443?security=tls&sni=one.example.com#Node-One
+            vless://22222222-2222-3333-4444-555555555555@two.example.com:8443?security=reality&sni=www.microsoft.com&pbk=PUBKEY&sid=abcd#Node-Two
             """;
 
-        var encrypted = DivineCodec.Encrypt(plainBatch);
-        Assert.StartsWith(DivineCodec.Prefix, encrypted);
-        Assert.DoesNotContain("vless://", encrypted, StringComparison.OrdinalIgnoreCase);
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var ctx = await listener.GetContextAsync();
+                var bytes = Encoding.UTF8.GetBytes(subBody);
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "text/plain";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.OutputStream.Close();
+            }
+        });
 
-        var profiles = ShareLinkParser.ParseMany(encrypted, "sub-1");
-        Assert.Equal(2, profiles.Count);
-        Assert.Equal("Reality-Node", profiles[0].Name);
-        Assert.Equal("WS-CDN", profiles[1].Name);
-        Assert.All(profiles, p => Assert.StartsWith(DivineCodec.Prefix, p.RawShareLink));
+        var tempDir = Path.Combine(Path.GetTempPath(), $"divine-sub-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var storage = new StorageService(tempDir);
+            using var engine = new VpnEngineController(
+                storage,
+                new FakeProxyAdapter(),
+                new FakeCoreRunner(),
+                new FakeNetworkSource(),
+                new FakeProcessDiscovery());
 
-        // Tampered payload must fail decryption cleanly
-        var tampered = encrypted[..^4] + (encrypted.EndsWith("AAAA", StringComparison.Ordinal) ? "BBBB" : "AAAA");
-        Assert.False(DivineCodec.TryDecrypt(tampered, out _));
-        Assert.Empty(ShareLinkParser.ParseMany(tampered));
+            var subUrl = $"http://127.0.0.1:{port}/sub";
+            await engine.AddOrUpdateSubscriptionAsync(subUrl, "TestSub");
+            var subId = engine.Subscriptions.Single().Id;
+            var second = engine.Profiles.Single(p => p.Name == "Node-Two");
+            await engine.SelectServerAsync(second.Id);
+            Assert.Equal(second.Id, engine.SelectedProfile?.Id);
+
+            // Refreshing the subscription generates new profile UUIDs, but selection must stay on Node-Two
+            await engine.AddOrUpdateSubscriptionAsync(subUrl, "TestSub", subId);
+            Assert.Equal("Node-Two", engine.SelectedProfile?.Name);
+            Assert.Equal("two.example.com", engine.SelectedProfile?.Server);
+            Assert.Equal(8443, engine.SelectedProfile?.Port);
+        }
+        finally
+        {
+            listener.Stop();
+            await server;
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
     }
 
     [Fact]
@@ -551,7 +788,12 @@ public class ParserAndConfigTests
     private sealed class FakeProxyAdapter : ISystemProxyAdapter
     {
         public bool IsProxyActive { get; private set; }
-        public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains) => IsProxyActive = true;
+        public RoutingMode LastRoutingMode { get; private set; } = RoutingMode.BypassIran;
+        public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains, RoutingMode routingMode = RoutingMode.BypassIran)
+        {
+            IsProxyActive = true;
+            LastRoutingMode = routingMode;
+        }
         public void ClearProxy() => IsProxyActive = false;
         public void RecoverOrphanedProxy() => IsProxyActive = false;
     }
@@ -660,6 +902,135 @@ public class ParserAndConfigTests
             finally
             {
                 try { File.Delete(tmpCfg); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ReconnectBackoffCancelledWhenUserSelectsNewServerOrDisconnects()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"divine-reconn-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var s1 = new ServerProfile { Id = "s1", Name = "Node-1", Protocol = ProxyProtocol.Vless, Server = "127.0.0.1", Port = 443, Uuid = "1111" };
+            var s2 = new ServerProfile { Id = "s2", Name = "Node-2", Protocol = ProxyProtocol.Vless, Server = "127.0.0.1", Port = 8443, Uuid = "2222" };
+            var storage = new StorageService(tempDir);
+            storage.Save(new AppStateData
+            {
+                Settings = new AppSettings { SelectedProfileId = s1.Id, AutoReconnect = true, AutoFailover = true },
+                Profiles = [s1, s2]
+            });
+
+            var runner = new FakeCoreRunner();
+            using var engine = new VpnEngineController(
+                storage,
+                new FakeProxyAdapter(),
+                runner,
+                new FakeNetworkSource(),
+                new FakeProcessDiscovery());
+
+            await engine.ConnectAsync();
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            Assert.Equal("s1", engine.SelectedProfile?.Id);
+
+            // Simulate unexpected core crash -> enters 1000ms reconnect backoff
+            runner.SimulateExit(1);
+            Assert.Equal(VpnConnectionState.Reconnecting, engine.ConnectionState);
+
+            // User immediately selects s2 during backoff -> old reconnect must be cancelled
+            await engine.SelectServerAsync(s2.Id);
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            Assert.Equal("s2", engine.SelectedProfile?.Id);
+
+            // Wait past the old 1000ms backoff window to verify stale reconnect does not fire
+            await Task.Delay(1300);
+            Assert.Equal(VpnConnectionState.Connected, engine.ConnectionState);
+            Assert.Equal("s2", engine.SelectedProfile?.Id);
+
+            await engine.DisconnectAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void ShareLinkSerializerSanitizesJsonRawShareLinkAndXrayPassesAllTransports()
+    {
+        var clashVless = new ServerProfile
+        {
+            Name = "Clash-VLESS",
+            Protocol = ProxyProtocol.Vless,
+            Server = "x.example.com",
+            Port = 443,
+            Uuid = "11111111-2222-3333-4444-555555555555",
+            Network = "xhttp",
+            Path = "/callback?next=https://example.com",
+            Host = "cdn.example.com",
+            Security = "reality",
+            Sni = "www.microsoft.com",
+            RealityPublicKey = "aajRciQBHVzKxaxpVgYAwTwSs6Qc9eCHYc8RyEhpxnE",
+            RealityShortId = "abcd",
+            RealitySpiderX = "/spx",
+            RawShareLink = """{"Name":"Clash-VLESS","Path":"/callback?next=https://example.com"}"""
+        };
+
+        var link = ShareLinkSerializer.ToShareLink(clashVless);
+        Assert.StartsWith("vless://", link);
+        Assert.DoesNotContain("{", link);
+
+        var xrayExe = FindXrayBinary();
+        if (xrayExe != null)
+        {
+            var httpHeaderVmess = new ServerProfile
+            {
+                Name = "HTTP-Hdr-VMess",
+                Protocol = ProxyProtocol.Vmess,
+                Server = "1.2.3.4",
+                Port = 80,
+                Uuid = "11111111-2222-3333-4444-555555555555",
+                Network = "tcp",
+                HeaderType = "http",
+                Host = "dl.example.com",
+                Path = "/dl",
+                Security = "none"
+            };
+            var wg = new ServerProfile
+            {
+                Name = "WG",
+                Protocol = ProxyProtocol.WireGuard,
+                Server = "1.2.3.4",
+                Port = 51820,
+                WgPrivateKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                WgPublicKey = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                WgAddress = "10.0.0.2/32"
+            };
+
+            foreach (var p in new[] { clashVless, httpHeaderVmess, wg })
+            {
+                var cfg = XrayConfigGenerator.Generate(p, new AppSettings { Engine = CoreEngine.Xray });
+                var tmp = Path.Combine(Path.GetTempPath(), $"xray-all-{Guid.NewGuid():N}.json");
+                File.WriteAllText(tmp, cfg);
+                try
+                {
+                    using var proc = Process.Start(new ProcessStartInfo(xrayExe, $"run -test -c \"{tmp}\"")
+                    {
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    })!;
+                    var outText = proc.StandardOutput.ReadToEnd();
+                    var err = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(5000);
+                    Assert.True(proc.ExitCode == 0, $"xray run -test failed for {p.Name}: {err}\n{outText}");
+                }
+                finally
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
             }
         }
     }

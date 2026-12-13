@@ -227,29 +227,26 @@ public static class SingBoxConfigGenerator
         else if (settings.AutoFailover && backups.Count > 0)
         {
             var tags = new JsonArray { "node-primary" };
-            outbounds.Add(BuildProxyOutbound(profile, "node-primary", preResolvedHosts));
+            outbounds.Add(BuildProxyOutbound(profile, "node-primary", preResolvedHosts, settings));
 
             for (int i = 0; i < backups.Count; i++)
             {
                 var tag = $"node-backup-{i + 1}";
                 tags.Add(tag);
-                outbounds.Add(BuildProxyOutbound(backups[i], tag, preResolvedHosts));
+                outbounds.Add(BuildProxyOutbound(backups[i], tag, preResolvedHosts, settings));
             }
 
             outbounds.Add(new JsonObject
             {
-                ["type"] = "urltest",
+                ["type"] = "selector",
                 ["tag"] = "proxy",
                 ["outbounds"] = tags,
-                ["url"] = "http://connectivitycheck.gstatic.com/generate_204",
-                ["interval"] = "15s",
-                ["tolerance"] = 80,
-                ["idle_timeout"] = "30m"
+                ["default"] = "node-primary"
             });
         }
         else
         {
-            outbounds.Add(BuildProxyOutbound(profile, "proxy", preResolvedHosts));
+            outbounds.Add(BuildProxyOutbound(profile, "proxy", preResolvedHosts, settings));
         }
 
         outbounds.Add(new JsonObject
@@ -267,6 +264,15 @@ public static class SingBoxConfigGenerator
             new JsonObject { ["protocol"] = "dns", ["action"] = "hijack-dns" },
             new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" }
         };
+
+        if (!androidMode)
+        {
+            routeRules.Add(new JsonObject
+            {
+                ["process_name"] = new JsonArray { "DivineVpn.exe", "DivineVpn" },
+                ["outbound"] = "direct"
+            });
+        }
 
         // Per-App Bypass (Desktop TUN mode uses kernel socket process matching)
         if (!androidMode)
@@ -435,7 +441,8 @@ public static class SingBoxConfigGenerator
     private static JsonObject BuildProxyOutbound(
         ServerProfile p,
         string tag,
-        IReadOnlyDictionary<string, string[]>? preResolvedHosts)
+        IReadOnlyDictionary<string, string[]>? preResolvedHosts,
+        AppSettings settings)
     {
         if (p.Protocol == ProxyProtocol.RawJson && !string.IsNullOrWhiteSpace(p.RawOutboundJson))
         {
@@ -470,7 +477,7 @@ public static class SingBoxConfigGenerator
                 }
                 AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
-                AttachTls(ob, p);
+                AttachTls(ob, p, settings.EnableTlsFragment);
                 break;
 
             case ProxyProtocol.Vmess:
@@ -483,7 +490,7 @@ public static class SingBoxConfigGenerator
                 if (p.AlterId > 0) ob["alter_id"] = p.AlterId;
                 AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
-                AttachTls(ob, p);
+                AttachTls(ob, p, settings.EnableTlsFragment);
                 break;
 
             case ProxyProtocol.Trojan:
@@ -494,7 +501,7 @@ public static class SingBoxConfigGenerator
                 ob["password"] = p.Password ?? string.Empty;
                 AttachDialStability(ob, hasPreResolved);
                 AttachTransport(ob, p);
-                AttachTls(ob, p);
+                AttachTls(ob, p, settings.EnableTlsFragment);
                 break;
 
             case ProxyProtocol.Shadowsocks:
@@ -523,7 +530,7 @@ public static class SingBoxConfigGenerator
                     ob["obfs"] = obfsObj;
                 }
                 AttachDialStability(ob, hasPreResolved);
-                AttachTls(ob, p, forceTls: true);
+                AttachTls(ob, p, settings.EnableTlsFragment, forceTls: true);
                 break;
 
             case ProxyProtocol.Tuic:
@@ -538,7 +545,7 @@ public static class SingBoxConfigGenerator
                 ob["heartbeat"] = "10s";
                 ob["zero_rtt_handshake"] = false;
                 AttachDialStability(ob, hasPreResolved);
-                AttachTls(ob, p, forceTls: true);
+                AttachTls(ob, p, settings.EnableTlsFragment, forceTls: true);
                 break;
 
             case ProxyProtocol.Socks:
@@ -559,7 +566,7 @@ public static class SingBoxConfigGenerator
                 if (!string.IsNullOrWhiteSpace(p.Username)) ob["username"] = p.Username;
                 if (!string.IsNullOrWhiteSpace(p.Password)) ob["password"] = p.Password;
                 AttachDialStability(ob, hasPreResolved);
-                AttachTls(ob, p);
+                AttachTls(ob, p, settings.EnableTlsFragment);
                 break;
 
             case ProxyProtocol.Ssh:
@@ -580,8 +587,8 @@ public static class SingBoxConfigGenerator
                 ob["server_port"] = p.Port > 0 ? p.Port : 443;
                 ob["password"] = p.Password ?? string.Empty;
                 ob["connect_timeout"] = "8s";
-                if (hasPreResolved) ob["domain_resolver"] = "dns-direct";
-                AttachTls(ob, p, forceTls: true);
+                if (hasPreResolved) ob["domain_resolver"] = "dns-hosts";
+                AttachTls(ob, p, settings.EnableTlsFragment, forceTls: true);
                 break;
 
             case ProxyProtocol.ShadowTls:
@@ -592,7 +599,7 @@ public static class SingBoxConfigGenerator
                 ob["version"] = p.ShadowTlsVersion is >= 1 and <= 3 ? p.ShadowTlsVersion : 3;
                 ob["password"] = p.Password ?? string.Empty;
                 AttachDialStability(ob, hasPreResolved);
-                AttachTls(ob, p, forceTls: true);
+                AttachTls(ob, p, settings.EnableTlsFragment, forceTls: true);
                 break;
 
             default:
@@ -607,7 +614,7 @@ public static class SingBoxConfigGenerator
     private static void AttachDialStability(JsonObject ob, bool hasPreResolvedHost)
     {
         ob["connect_timeout"] = "8s";
-        ob["tcp_fast_open"] = true;
+        ob["tcp_fast_open"] = false;
         ob["udp_fragment"] = true;
         if (hasPreResolvedHost)
         {
@@ -658,7 +665,7 @@ public static class SingBoxConfigGenerator
         ob["transport"] = tr;
     }
 
-    private static void AttachTls(JsonObject ob, ServerProfile p, bool forceTls = false)
+    private static void AttachTls(JsonObject ob, ServerProfile p, bool enableTlsFragment, bool forceTls = false)
     {
         var sec = (p.Security ?? "none").ToLowerInvariant();
         if (!forceTls && sec == "none") return;
@@ -701,7 +708,7 @@ public static class SingBoxConfigGenerator
                 reality["short_id"] = p.RealityShortId;
             tls["reality"] = reality;
         }
-        else if (p.Protocol != ProxyProtocol.Hysteria2 && p.Protocol != ProxyProtocol.Tuic)
+        else if (enableTlsFragment && p.Protocol != ProxyProtocol.Hysteria2 && p.Protocol != ProxyProtocol.Tuic)
         {
             tls["fragment"] = true;
             tls["fragment_fallback_delay"] = "300ms";

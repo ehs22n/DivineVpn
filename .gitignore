@@ -23,3 +23,6 @@ android/app/libs/*.aar
 # OS / IDE
 .DS_Store
 Thumbs.db
+
+# Local Private Configs / Notes
+*.local.md

@@ -302,7 +302,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         NavTab.Servers => "Manage VLESS, Reality, VMess, Trojan, Hysteria2, TUIC, and WireGuard nodes",
         NavTab.Bypass => "Exclude domains, subdomains, and local applications from the VPN tunnel",
         NavTab.Subscriptions => "Sync remote subscription feeds and monitor bandwidth quotas",
-        NavTab.Logs => "Inspect live sing-box events, watchdog recovery, and active JSON config",
+        NavTab.Logs => $"Inspect live {(_engine.Settings.Engine == CoreEngine.Xray ? "Xray-core" : "sing-box")} events, watchdog recovery, and active JSON config",
         NavTab.Settings => "Configure stability watchdog, failover pool, DNS resolvers, and core binary",
         _ => string.Empty
     };
@@ -491,6 +491,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set { _engine.UpdateSettings(s => s.KillSwitch = value); OnPropertyChanged(); }
     }
 
+    public bool EnableTlsFragment
+    {
+        get => _engine.Settings.EnableTlsFragment;
+        set
+        {
+            if (_engine.Settings.EnableTlsFragment != value)
+            {
+                _engine.UpdateSettings(s => s.EnableTlsFragment = value);
+                OnPropertyChanged();
+            }
+        }
+    }
+
     public bool EngineIsSingBox
     {
         get => _engine.Settings.Engine == CoreEngine.SingBox;
@@ -511,6 +524,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(EngineIsXray));
         OnPropertyChanged(nameof(CoreStatusDisplay));
         OnPropertyChanged(nameof(CoreDownloadButtonLabel));
+        OnPropertyChanged(nameof(LogsSectionTitle));
+        OnPropertyChanged(nameof(ConfigSectionTitle));
+        OnPropertyChanged(nameof(ActivePageSubtitle));
         OnPropertyChanged(nameof(ActiveConfigJson));
     }
 
@@ -559,6 +575,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string CoreDownloadButtonLabel => _engine.Settings.Engine == CoreEngine.Xray
         ? "Download / Reinstall Xray v26.11.9"
         : "Download / Reinstall sing-box v1.14.7";
+
+    public string LogsSectionTitle => _engine.Settings.Engine == CoreEngine.Xray
+        ? "Live Watchdog & Xray-core Event Stream"
+        : "Live Watchdog & sing-box Event Stream";
+
+    public string ConfigSectionTitle => _engine.Settings.Engine == CoreEngine.Xray
+        ? "Generated Xray-core Configuration"
+        : "Generated sing-box Configuration";
 
     public string ActiveConfigJson => _engine.ActiveConfigJson;
 
@@ -838,8 +862,26 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(ActiveConfigJson));
         OnPropertyChanged(nameof(CoreStatusDisplay));
         OnPropertyChanged(nameof(CoreDownloadButtonLabel));
+        OnPropertyChanged(nameof(LogsSectionTitle));
+        OnPropertyChanged(nameof(ConfigSectionTitle));
+        OnPropertyChanged(nameof(ActivePageSubtitle));
         OnPropertyChanged(nameof(EngineIsSingBox));
         OnPropertyChanged(nameof(EngineIsXray));
+        OnPropertyChanged(nameof(TunMode));
+        OnPropertyChanged(nameof(IsSystemProxyMode));
+        OnPropertyChanged(nameof(TransportModeBadge));
+        OnPropertyChanged(nameof(RoutingIsBypassIran));
+        OnPropertyChanged(nameof(RoutingIsGlobal));
+        OnPropertyChanged(nameof(RoutingIsDirect));
+        OnPropertyChanged(nameof(MixedPort));
+        OnPropertyChanged(nameof(ClashApiPort));
+        OnPropertyChanged(nameof(RemoteDns));
+        OnPropertyChanged(nameof(DirectDns));
+        OnPropertyChanged(nameof(MinimizeToTray));
+        OnPropertyChanged(nameof(AutoReconnect));
+        OnPropertyChanged(nameof(AutoFailover));
+        OnPropertyChanged(nameof(KillSwitch));
+        OnPropertyChanged(nameof(EnableTlsFragment));
         OnPropertyChanged(nameof(HasServers));
         OnPropertyChanged(nameof(HasNoServers));
         OnPropertyChanged(nameof(HasBypassDomains));

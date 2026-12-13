@@ -202,6 +202,7 @@ public sealed class AppSettings
     public bool AutoReconnect { get; set; } = true;
     public bool AutoFailover { get; set; } = true;
     public bool KillSwitch { get; set; } = false;
+    public bool EnableTlsFragment { get; set; } = false;
     public List<BypassDomainRule> BypassDomains { get; set; } = new();
     public List<BypassAppRule> BypassApps { get; set; } = new();
 }

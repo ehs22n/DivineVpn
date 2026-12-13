@@ -11,31 +11,12 @@ namespace DivineVpn.Core.Parsers;
 public static class ShareLinkParser
 {
     public static List<ServerProfile> ParseMany(string input, string? subscriptionId = null)
-        => ParseManyInternal(input, subscriptionId, allowDivineEnvelope: true);
-
-    private static List<ServerProfile> ParseManyInternal(string input, string? subscriptionId, bool allowDivineEnvelope)
     {
         var results = new List<ServerProfile>();
         if (string.IsNullOrWhiteSpace(input))
             return results;
 
         var trimmed = input.Trim();
-
-        // 0. Encrypted DivineVpn-exclusive payload (subscription or bundled links)
-        if (allowDivineEnvelope && DivineCodec.IsDivinePayload(trimmed) && !trimmed.Contains('\n'))
-        {
-            if (!DivineCodec.TryDecrypt(trimmed, out var decrypted))
-                return results;
-
-            var innerProfiles = ParseManyInternal(decrypted, subscriptionId, allowDivineEnvelope: false);
-            foreach (var p in innerProfiles)
-            {
-                // Keep exported/raw link locked in encrypted divine:// form
-                if (!string.IsNullOrWhiteSpace(p.RawShareLink) && !DivineCodec.IsDivinePayload(p.RawShareLink))
-                    p.RawShareLink = DivineCodec.Encrypt(p.RawShareLink);
-            }
-            return innerProfiles;
-        }
 
         // 1. WireGuard .conf format
         if (trimmed.Contains("[Interface]", StringComparison.OrdinalIgnoreCase) &&
@@ -89,27 +70,12 @@ public static class ShareLinkParser
     }
 
     public static ServerProfile? ParseSingleUri(string uriText, string? subscriptionId = null)
-        => ParseSingleUriInternal(uriText, subscriptionId, allowDivineEnvelope: true);
-
-    private static ServerProfile? ParseSingleUriInternal(string uriText, string? subscriptionId, bool allowDivineEnvelope)
     {
         if (string.IsNullOrWhiteSpace(uriText))
             return null;
 
         var line = uriText.Trim();
         var lower = line.ToLowerInvariant();
-
-        if (allowDivineEnvelope && DivineCodec.IsDivinePayload(line))
-        {
-            if (!DivineCodec.TryDecrypt(line, out var decrypted))
-                return null;
-            var inner = ParseSingleUriInternal(decrypted, subscriptionId, allowDivineEnvelope: false);
-            if (inner != null)
-            {
-                inner.RawShareLink = line;
-            }
-            return inner;
-        }
 
         try
         {
@@ -272,13 +238,15 @@ public static class ShareLinkParser
             Path = NullIfEmpty(GetQuery(query, "path")),
             Host = NullIfEmpty(GetQuery(query, "host")),
             ServiceName = NullIfEmpty(GetQuery(query, "serviceName")),
+            HeaderType = NullIfEmpty(GetQuery(query, "headerType")),
             Security = sec == "none" ? "none" : sec,
             Sni = NullIfEmpty(GetQuery(query, "sni", GetQuery(query, "peer", host))),
             Alpn = NullIfEmpty(GetQuery(query, "alpn")),
             Fingerprint = NullIfEmpty(GetQuery(query, "fp")),
             AllowInsecure = IsTrue(GetQuery(query, "allowInsecure", GetQuery(query, "insecure"))),
             RealityPublicKey = NullIfEmpty(GetQuery(query, "pbk")),
-            RealityShortId = NullIfEmpty(GetQuery(query, "sid"))
+            RealityShortId = NullIfEmpty(GetQuery(query, "sid")),
+            RealitySpiderX = NullIfEmpty(GetQuery(query, "spx"))
         };
     }
 
@@ -918,6 +886,7 @@ public static class ShareLinkParser
         "websocket" or "ws" => "ws",
         "grpc" => "grpc",
         "httpupgrade" => "httpupgrade",
+        "xhttp" or "splithttp" => "xhttp",
         "h2" or "http" => "http",
         _ => "tcp"
     };

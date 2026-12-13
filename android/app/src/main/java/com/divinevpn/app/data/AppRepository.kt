@@ -105,7 +105,6 @@ class AppRepository(private val context: Context) {
             connectTimeout = 15000
             readTimeout = 20000
             setRequestProperty("User-Agent", "sing-box/1.14.7 DivineVpn-Android/1.0")
-            setRequestProperty("X-Divine-Client", "1")
             if (!hostHeader.isNullOrBlank()) {
                 setRequestProperty("Host", hostHeader)
             }
@@ -131,8 +130,9 @@ class AppRepository(private val context: Context) {
     }
 
     suspend fun testClashDelay(clashPort: Int): Int = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+            conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000
                 readTimeout = 6000
             }
@@ -141,6 +141,28 @@ class AppRepository(private val context: Context) {
             } else -1
         } catch (_: Exception) {
             -1
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    suspend fun testSocksDelay(socksPort: Int, timeoutMs: Int = 5000): Int = withContext(Dispatchers.IO) {
+        if (socksPort <= 0) return@withContext -1
+        var conn: HttpURLConnection? = null
+        try {
+            val start = System.currentTimeMillis()
+            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            conn = (URL("http://connectivitycheck.gstatic.com/generate_204").openConnection(proxy) as HttpURLConnection).apply {
+                connectTimeout = timeoutMs.coerceAtLeast(1500)
+                readTimeout = timeoutMs.coerceAtLeast(1500)
+            }
+            if (conn.responseCode == 204 || conn.responseCode == 200) {
+                (System.currentTimeMillis() - start).coerceAtLeast(1L).toInt()
+            } else -1
+        } catch (_: Exception) {
+            -1
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 

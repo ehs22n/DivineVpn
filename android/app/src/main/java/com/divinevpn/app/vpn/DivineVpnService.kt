@@ -62,11 +62,20 @@ class DivineVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var singBoxProcess: Process? = null
     private var monitorJob: Job? = null
+    private var reconnectJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var userRequestedStop = false
+    @Volatile
+    private var activeEngine: CoreEngine = CoreEngine.SING_BOX
+    @Volatile
+    private var activeClashPort: Int = 19090
+    @Volatile
+    private var activeMixedPort: Int = 10808
+    @Volatile
+    private var activeAutoReconnect: Boolean = true
     private var reconnectCount = 0
     private var startedAtMs = 0L
 
@@ -74,6 +83,8 @@ class DivineVpnService : VpnService() {
         return when (intent?.action) {
             ACTION_STOP -> {
                 userRequestedStop = true
+                reconnectJob?.cancel()
+                reconnectJob = null
                 serviceScope.launch {
                     lifecycleMutex.withLock { stopTunnelLocked() }
                     stopSelf()
@@ -82,11 +93,15 @@ class DivineVpnService : VpnService() {
             }
             ACTION_RELOAD -> {
                 userRequestedStop = false
+                reconnectJob?.cancel()
+                reconnectJob = null
                 launchStartTunnel(isReconnect = true)
                 START_STICKY
             }
             else -> {
                 userRequestedStop = false
+                reconnectJob?.cancel()
+                reconnectJob = null
                 reconnectCount = 0
                 VpnRuntimeState.setReconnectCount(0)
                 launchStartTunnel(isReconnect = false)
@@ -123,11 +138,10 @@ class DivineVpnService : VpnService() {
     }
 
     private suspend fun startTunnelLocked(isReconnect: Boolean, repo: AppRepository) {
-        val settings = repo.loadSettings()
+        var settings = repo.loadSettings()
         val keepTunForKillSwitch = isReconnect && settings.killSwitch && tunInterface != null
         teardownActiveProcessesOnly(keepTunForKillSwitch = keepTunForKillSwitch)
         VpnRuntimeState.setError(null)
-        VpnRuntimeState.setStatus(if (isReconnect) VpnStatus.RECONNECTING else VpnStatus.CONNECTING)
 
         val profiles = repo.loadProfiles()
         val profile = profiles.firstOrNull { it.id == settings.selectedProfileId } ?: profiles.firstOrNull()
@@ -138,8 +152,26 @@ class DivineVpnService : VpnService() {
             return
         }
 
+        if (settings.engine == CoreEngine.XRAY && !XrayConfigGenerator.isSupported(profile)) {
+            settings = settings.copy(engine = CoreEngine.SING_BOX)
+            repo.saveSettings(settings)
+            VpnRuntimeState.appendLog("[ENGINE] Switched to sing-box (${profile.protocolBadge} is not supported by Xray-core).")
+        }
+
+        val port = settings.mixedPort.takeIf { it > 0 } ?: 10808
+        activeEngine = settings.engine
+        activeClashPort = settings.clashApiPort
+        activeMixedPort = port
+        activeAutoReconnect = settings.autoReconnect
+
+        VpnRuntimeState.setStatus(
+            if (isReconnect) VpnStatus.RECONNECTING else VpnStatus.CONNECTING,
+            profile.name,
+            profile.id
+        )
+
         acquireWakeLock()
-        registerNetworkCallback(settings.clashApiPort, settings.autoReconnect)
+        registerNetworkCallback()
 
         try {
             val useXray = settings.engine == CoreEngine.XRAY
@@ -225,7 +257,6 @@ class DivineVpnService : VpnService() {
             bindActivePhysicalNetwork()
 
             val tproxyCfg = File(filesDir, "tproxy.yml")
-            val port = settings.mixedPort.takeIf { it > 0 } ?: 10808
             tproxyCfg.writeText(
                 """
                 tunnel:
@@ -247,9 +278,10 @@ class DivineVpnService : VpnService() {
             }
 
             startedAtMs = System.currentTimeMillis()
-            VpnRuntimeState.setStatus(VpnStatus.CONNECTED, profile.name)
+            VpnRuntimeState.setStatus(VpnStatus.CONNECTED, profile.name, profile.id)
             if (settings.shareVpnOnHotspot) {
-                VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — Hotspot / LAN VPN Share listening on 0.0.0.0:$port (HTTP + SOCKS5).")
+                val hotspotHint = if (useXray) "SOCKS5 :$port · HTTP :${port + 1}" else "HTTP + SOCKS5 :$port"
+                VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — Hotspot / LAN VPN Share listening on 0.0.0.0 ($hotspotHint).")
                 updateNotification("Connected: ${profile.name} · Hotspot :$port")
             } else {
                 VpnRuntimeState.appendLog("[DivineVpn] Connected (${profile.name}) — resilient DNS + 5m socket keepalive active.")
@@ -319,7 +351,7 @@ class DivineVpnService : VpnService() {
             while (isActive && !userRequestedStop) {
                 val proc = singBoxProcess
                 if (proc == null || !isProcessAlive(proc)) {
-                    VpnRuntimeState.appendLog("[WATCHDOG] sing-box process stopped unexpectedly.")
+                    VpnRuntimeState.appendLog("[WATCHDOG] ${engine.displayName} process stopped unexpectedly.")
                     if (autoReconnect) {
                         scheduleAutoReconnect("Core exited unexpectedly")
                     } else if (killSwitch) {
@@ -381,7 +413,8 @@ class DivineVpnService : VpnService() {
         VpnRuntimeState.setReconnectCount(reconnectCount)
         val backoffMs = (1000L shl (reconnectCount - 1).coerceAtMost(3)).coerceAtMost(10000L)
         VpnRuntimeState.appendLog("[WATCHDOG] Reconnecting in ${backoffMs}ms ($reason)…")
-        serviceScope.launch {
+        reconnectJob?.cancel()
+        reconnectJob = serviceScope.launch {
             delay(backoffMs)
             if (!userRequestedStop) {
                 lifecycleMutex.withLock {
@@ -402,6 +435,7 @@ class DivineVpnService : VpnService() {
             .sortedBy { val ms = it.latencyMs ?: -1; if (ms > 0) ms else if (it.latencyMs == null) Int.MAX_VALUE - 1 else Int.MAX_VALUE }
             .firstOrNull() ?: return
         repo.saveSettings(settings.copy(selectedProfileId = next.id))
+        VpnRuntimeState.notifyFailover(next.name, next.id)
         VpnRuntimeState.appendLog("[WATCHDOG] Failover switched to ${next.name}")
     }
 
@@ -422,6 +456,7 @@ class DivineVpnService : VpnService() {
             ?: return
 
         repo.saveSettings(settings.copy(selectedProfileId = fastest.id))
+        VpnRuntimeState.notifyFailover(fastest.name, fastest.id)
         VpnRuntimeState.appendLog("[WATCHDOG] Selected fastest reachable node: ${fastest.name} (${fastest.latencyMs} ms)")
     }
 
@@ -487,7 +522,7 @@ class DivineVpnService : VpnService() {
         runCatching { setUnderlyingNetworks(arrayOf(net)) }
     }
 
-    private fun registerNetworkCallback(clashPort: Int, autoReconnect: Boolean) {
+    private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val req = NetworkRequest.Builder()
@@ -503,10 +538,20 @@ class DivineVpnService : VpnService() {
                     lastSwitchMs = now
                     VpnRuntimeState.appendLog("[WATCHDOG] Network handoff detected; refreshing underlying sockets…")
                     serviceScope.launch {
-                        flushClashConnections(clashPort)
+                        val engine = activeEngine
+                        val clashPort = activeClashPort
+                        val mixedPort = activeMixedPort
+                        val autoReconnect = activeAutoReconnect
+                        if (engine == CoreEngine.SING_BOX) {
+                            flushClashConnections(clashPort)
+                        }
                         delay(1000)
                         if (!userRequestedStop && VpnRuntimeState.status.value == VpnStatus.CONNECTED) {
-                            val d = queryClashDelay(clashPort)
+                            val d = if (engine == CoreEngine.XRAY) {
+                                querySocksDelay(mixedPort)
+                            } else {
+                                queryClashDelay(clashPort)
+                            }
                             if (d > 0) {
                                 VpnRuntimeState.setDelay(d)
                                 VpnRuntimeState.appendLog("[WATCHDOG] Network handoff healthy ($d ms).")
@@ -572,14 +617,19 @@ class DivineVpnService : VpnService() {
             connectTimeout = 4000
             readTimeout = 5000
         }
-        if (conn.responseCode == 204 || conn.responseCode == 200) {
-            (System.currentTimeMillis() - start).coerceAtLeast(1L).toInt()
-        } else -1
+        try {
+            if (conn.responseCode == 204 || conn.responseCode == 200) {
+                (System.currentTimeMillis() - start).coerceAtLeast(1L).toInt()
+            } else -1
+        } finally {
+            conn.disconnect()
+        }
     }.getOrDefault(-1)
 
     private fun queryClashDelay(clashPort: Int): Int {
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+            conn = (URL("http://127.0.0.1:$clashPort/proxies/proxy/delay?timeout=5000&url=http://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 3500
                 readTimeout = 5500
             }
@@ -588,6 +638,8 @@ class DivineVpnService : VpnService() {
             } else -1
         } catch (_: Exception) {
             -1
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
@@ -622,7 +674,7 @@ class DivineVpnService : VpnService() {
 
         VpnRuntimeState.setTraffic(0L, 0L, 0L, 0L)
         VpnRuntimeState.setDelay(null)
-        VpnRuntimeState.setStatus(VpnStatus.DISCONNECTED)
+        VpnRuntimeState.setStatus(VpnStatus.DISCONNECTED, "", null)
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 

@@ -1,8 +1,11 @@
 package com.divinevpn.app.vpn
 
 import com.divinevpn.app.model.VpnStatus
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object VpnRuntimeState {
@@ -11,6 +14,12 @@ object VpnRuntimeState {
 
     private val _activeServerName = MutableStateFlow("")
     val activeServerName: StateFlow<String> = _activeServerName.asStateFlow()
+
+    private val _activeProfileId = MutableStateFlow<String?>(null)
+    val activeProfileId: StateFlow<String?> = _activeProfileId.asStateFlow()
+
+    private val _failoverProfileId = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val failoverProfileId: SharedFlow<String> = _failoverProfileId.asSharedFlow()
 
     private val _downloadSpeedBps = MutableStateFlow(0L)
     val downloadSpeedBps: StateFlow<Long> = _downloadSpeedBps.asStateFlow()
@@ -39,9 +48,20 @@ object VpnRuntimeState {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-    fun setStatus(s: VpnStatus, serverName: String = _activeServerName.value) {
+    fun setStatus(
+        s: VpnStatus,
+        serverName: String = _activeServerName.value,
+        profileId: String? = _activeProfileId.value
+    ) {
         _status.value = s
         _activeServerName.value = serverName
+        _activeProfileId.value = profileId
+    }
+
+    fun notifyFailover(serverName: String, profileId: String) {
+        _activeServerName.value = serverName
+        _activeProfileId.value = profileId
+        _failoverProfileId.tryEmit(profileId)
     }
 
     fun setTraffic(downBps: Long, upBps: Long, total: Long, duration: Long) {

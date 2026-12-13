@@ -26,7 +26,6 @@ public sealed class SubscriptionService
     static SubscriptionService()
     {
         Http.DefaultRequestHeaders.UserAgent.ParseAdd("sing-box/1.14.7 DivineVpn/1.0");
-        Http.DefaultRequestHeaders.Add("X-Divine-Client", "1");
     }
 
     public async Task<SubscriptionFetchResult> FetchAsync(string url, string? existingId = null, string? customName = null, CancellationToken ct = default)
@@ -212,6 +211,16 @@ public static class NetworkDiagnosticsService
         {
             return preferredPort;
         }
+    }
+
+    public static int FindAvailablePortPair(int preferredPort)
+    {
+        for (int candidate = preferredPort; candidate < preferredPort + 25; candidate++)
+        {
+            if (CanBindLoopback(candidate) && CanBindLoopback(candidate + 1))
+                return candidate;
+        }
+        return FindAvailablePort(preferredPort);
     }
 
     private static bool CanBindLoopback(int port)
@@ -565,6 +574,7 @@ public sealed class UpdateCheckService
                 setlocal
                 timeout /t 2 /nobreak >nul
                 taskkill /F /IM sing-box.exe >nul 2>&1
+                taskkill /F /IM xray.exe >nul 2>&1
                 "{downloadPath}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR="{cleanTarget}"
                 if exist "{cleanTarget}\DivineVpn.exe" (
                     start "" "{cleanTarget}\DivineVpn.exe"
@@ -598,6 +608,7 @@ public sealed class UpdateCheckService
             set "DST={cleanTarget}"
             timeout /t 2 /nobreak >nul
             taskkill /F /IM sing-box.exe >nul 2>&1
+            taskkill /F /IM xray.exe >nul 2>&1
             robocopy "%SRC%" "%DST%" /E /R:8 /W:1 /NP /NFL /NDL >nul
             if %errorlevel% GEQ 8 (
                 xcopy "%SRC%\*" "%DST%\" /E /Y /I /Q >nul

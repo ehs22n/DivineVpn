@@ -10,6 +10,25 @@ import java.net.InetAddress
 
 object XrayConfigGenerator {
 
+    fun isSupported(profile: ServerProfile): Boolean {
+        if (profile.protocol in setOf(
+                ProxyProtocol.VLESS,
+                ProxyProtocol.VMESS,
+                ProxyProtocol.TROJAN,
+                ProxyProtocol.SHADOWSOCKS,
+                ProxyProtocol.SOCKS,
+                ProxyProtocol.HTTP,
+                ProxyProtocol.WIREGUARD
+            )
+        ) {
+            return true
+        }
+        if (profile.protocol == ProxyProtocol.RAW_JSON && !profile.rawOutboundJson.isNullOrBlank()) {
+            return runCatching { JSONObject(profile.rawOutboundJson).has("protocol") }.getOrDefault(false)
+        }
+        return false
+    }
+
     fun generate(
         profile: ServerProfile,
         settings: AppSettings,
@@ -35,6 +54,23 @@ object XrayConfigGenerator {
                         .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
                 )
         )
+
+        if (settings.shareVpnOnHotspot) {
+            inbounds.put(
+                JSONObject()
+                    .put("tag", "http-in")
+                    .put("listen", "0.0.0.0")
+                    .put("port", mixedPort + 1)
+                    .put("protocol", "http")
+                    .put("settings", JSONObject().put("allowTransparent", false))
+                    .put(
+                        "sniffing",
+                        JSONObject()
+                            .put("enabled", true)
+                            .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    )
+            )
+        }
 
         val outbounds = JSONArray()
             .put(buildProxyOutbound(profile, preResolvedHosts))
@@ -119,7 +155,7 @@ object XrayConfigGenerator {
             .put(
                 "routing",
                 JSONObject()
-                    .put("domainStrategy", "IPIfNonMatch")
+                    .put("domainStrategy", "AsIs")
                     .put("rules", rules)
             )
 
@@ -296,6 +332,9 @@ object XrayConfigGenerator {
                     .put("fingerprint", profile.fingerprint?.takeIf { it.isNotBlank() }?.trim() ?: "chrome")
                     .put("publicKey", profile.realityPublicKey ?: "")
                     .put("shortId", profile.realityShortId ?: "")
+                if (!profile.realitySpiderX.isNullOrBlank()) {
+                    reality.put("spiderX", profile.realitySpiderX.trim())
+                }
                 stream.put("realitySettings", reality)
             }
 
@@ -339,6 +378,29 @@ object XrayConfigGenerator {
 
             "grpc" -> {
                 stream.put("grpcSettings", JSONObject().put("serviceName", profile.serviceName ?: ""))
+            }
+
+            "tcp" -> {
+                if (profile.headerType.equals("http", ignoreCase = true)) {
+                    val reqHeaders = JSONObject()
+                    if (!profile.host.isNullOrBlank()) {
+                        reqHeaders.put("Host", JSONArray().put(profile.host.trim()))
+                    }
+                    stream.put(
+                        "tcpSettings",
+                        JSONObject().put(
+                            "header",
+                            JSONObject()
+                                .put("type", "http")
+                                .put(
+                                    "request",
+                                    JSONObject()
+                                        .put("path", JSONArray().put(profile.path?.takeIf { it.isNotBlank() } ?: "/"))
+                                        .put("headers", reqHeaders)
+                                )
+                        )
+                    )
+                }
             }
         }
 

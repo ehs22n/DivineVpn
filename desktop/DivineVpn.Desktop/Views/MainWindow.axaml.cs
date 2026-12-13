@@ -1,3 +1,4 @@
+using DivineVpn.Core.Parsers;
 using DivineVpn.Desktop.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -127,10 +128,12 @@ public partial class MainWindow : Window
     {
         if (Vm == null || sender is not Control { Tag: string id }) return;
         var item = Vm.VisibleServers.FirstOrDefault(x => x.Id == id);
-        if (item == null || string.IsNullOrWhiteSpace(item.Model.RawShareLink)) return;
+        if (item == null) return;
+        var shareLink = ShareLinkSerializer.ToShareLink(item.Model);
+        if (string.IsNullOrWhiteSpace(shareLink)) return;
 
         using var qrGen = new QRCodeGenerator();
-        using var qrData = qrGen.CreateQrCode(item.Model.RawShareLink, QRCodeGenerator.ECCLevel.M);
+        using var qrData = qrGen.CreateQrCode(shareLink, QRCodeGenerator.ECCLevel.M);
         var bytes = new PngByteQRCode(qrData).GetGraphic(10);
 
         using var ms = new MemoryStream(bytes);
@@ -139,7 +142,7 @@ public partial class MainWindow : Window
         var copyBtn = new Button { Content = "Copy Share Link", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center };
         copyBtn.Click += async (_, _) =>
         {
-            if (Clipboard != null) await Clipboard.SetTextAsync(item.Model.RawShareLink);
+            if (Clipboard != null) await Clipboard.SetTextAsync(shareLink);
         };
 
         var modal = new Window
@@ -185,8 +188,8 @@ public partial class MainWindow : Window
 
     private void OnToggleDomainBypassClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm != null && sender is CheckBox cb && cb.Tag is string id)
-            Vm.ToggleDomainBypass(id, cb.IsChecked == true);
+        if (Vm != null && sender is ToggleSwitch ts && ts.Tag is string id)
+            Vm.ToggleDomainBypass(id, ts.IsChecked == true);
     }
 
     private void OnRemoveDomainBypassClick(object? sender, RoutedEventArgs e)
@@ -216,8 +219,8 @@ public partial class MainWindow : Window
 
     private void OnToggleAppBypassClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm != null && sender is CheckBox cb && cb.Tag is string id)
-            Vm.ToggleAppBypass(id, cb.IsChecked == true);
+        if (Vm != null && sender is ToggleSwitch ts && ts.Tag is string id)
+            Vm.ToggleAppBypass(id, ts.IsChecked == true);
     }
 
     private void OnRemoveAppBypassClick(object? sender, RoutedEventArgs e)

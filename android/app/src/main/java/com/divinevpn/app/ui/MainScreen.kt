@@ -93,6 +93,7 @@ fun MainScreen(
     if (!uiState.isInitialized) {
         SplashScreenView(
             version = uiState.currentVersion,
+            engineLabel = uiState.settings.engine.displayName,
             statusText = uiState.splashStatus,
             startupBlocking = uiState.startupBlocking,
             startupIssues = uiState.startupIssues,
@@ -108,6 +109,7 @@ fun MainScreen(
     }
 
     val vpnStatus by VpnRuntimeState.status.collectAsState()
+    val activeProfileId by VpnRuntimeState.activeProfileId.collectAsState()
     val downBps by VpnRuntimeState.downloadSpeedBps.collectAsState()
     val upBps by VpnRuntimeState.uploadSpeedBps.collectAsState()
     val totalBytes by VpnRuntimeState.totalBytes.collectAsState()
@@ -149,8 +151,8 @@ fun MainScreen(
     fun pasteAndConnect() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-        if (!text.isNullOrBlank() && controller.pasteAndSelectFirst(text)) {
-            onEnsureConnect()
+        if (!text.isNullOrBlank()) {
+            controller.pasteAndSelectFirst(text) { onEnsureConnect() }
         }
     }
 
@@ -223,7 +225,12 @@ fun MainScreen(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("DivineVpn", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
-                        Text("sing-box 1.14.7", color = InkMuted, fontSize = 11.sp, style = MonoStyle)
+                        Text(
+                            text = uiState.settings.engine.displayName,
+                            color = InkMuted,
+                            fontSize = 11.sp,
+                            style = MonoStyle
+                        )
                     }
                 }
 
@@ -333,10 +340,16 @@ fun MainScreen(
 
             Spacer(Modifier.height(12.dp))
 
+            val activeOverviewProfile = if (vpnStatus != VpnStatus.DISCONNECTED && !activeProfileId.isNullOrBlank()) {
+                uiState.profiles.firstOrNull { it.id == activeProfileId } ?: uiState.selectedProfile
+            } else {
+                uiState.selectedProfile
+            }
+
             when (selectedTab) {
                 0 -> OverviewTab(
                     vpnStatus = vpnStatus,
-                    selectedProfile = uiState.selectedProfile,
+                    selectedProfile = activeOverviewProfile,
                     serverCount = uiState.profiles.size,
                     settings = uiState.settings,
                     downBps = downBps,
@@ -369,6 +382,7 @@ fun MainScreen(
                 1 -> ServersTab(
                     profiles = uiState.profiles,
                     selectedId = uiState.selectedProfile?.id,
+                    isTunnelConnected = vpnStatus == VpnStatus.CONNECTED,
                     onSelect = { controller.selectServer(it) },
                     onDelete = { controller.deleteServer(it) },
                     onShowQr = { qrProfile = it },
@@ -956,6 +970,7 @@ private fun DividedMetric(modifier: Modifier, label: String, value: String, colo
 private fun ServersTab(
     profiles: List<ServerProfile>,
     selectedId: String?,
+    isTunnelConnected: Boolean,
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
     onShowQr: (ServerProfile) -> Unit,
@@ -1105,6 +1120,22 @@ private fun ServersTab(
                                             style = MonoStyle,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
+                                    }
+                                    if (isSel) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(
+                                            color = if (isTunnelConnected) Color(0xFFECFDF5) else Color(0xFFEFF6FF),
+                                            shape = RoundedCornerShape(5.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isTunnelConnected) "Active" else "Selected",
+                                                color = if (isTunnelConnected) SignalEmerald else SignalBlue,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MonoStyle,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Text(p.endpointDisplay, color = InkMuted, fontSize = 11.5.sp, style = MonoStyle)
@@ -1416,6 +1447,7 @@ private fun LogsAndSettingsTab(
     var autoReconnect by remember(settings.autoReconnect) { mutableStateOf(settings.autoReconnect) }
     var autoFailover by remember(settings.autoFailover) { mutableStateOf(settings.autoFailover) }
     var killSwitch by remember(settings.killSwitch) { mutableStateOf(settings.killSwitch) }
+    var enableTlsFragment by remember(settings.enableTlsFragment) { mutableStateOf(settings.enableTlsFragment) }
     val primaryHost = shareLanIps.firstOrNull() ?: "192.168.43.1"
     val effectivePort = mixedPortText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: settings.mixedPort
 
@@ -1433,7 +1465,20 @@ private fun LogsAndSettingsTab(
                         listOf(CoreEngine.SING_BOX to "sing-box", CoreEngine.XRAY to "Xray-core").forEach { (eng, label) ->
                             val selected = settings.engine == eng
                             OutlinedButton(
-                                onClick = { onSaveSettings(settings.copy(engine = eng)) },
+                                onClick = {
+                                    onSaveSettings(
+                                        settings.copy(
+                                            engine = eng,
+                                            remoteDns = remoteDns,
+                                            directDns = directDns,
+                                            mixedPort = effectivePort,
+                                            autoReconnect = autoReconnect,
+                                            autoFailover = autoFailover,
+                                            killSwitch = killSwitch,
+                                            enableTlsFragment = enableTlsFragment
+                                        )
+                                    )
+                                },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = if (selected) SignalBlue else PanelSurface,
@@ -1466,11 +1511,43 @@ private fun LogsAndSettingsTab(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-Reconnect Watchdog", color = InkPrimary, fontSize = 13.sp)
-                        Switch(checked = autoReconnect, onCheckedChange = { autoReconnect = it })
+                        Switch(
+                            checked = autoReconnect,
+                            onCheckedChange = {
+                                autoReconnect = it
+                                onSaveSettings(
+                                    settings.copy(
+                                        remoteDns = remoteDns,
+                                        directDns = directDns,
+                                        mixedPort = effectivePort,
+                                        autoReconnect = it,
+                                        autoFailover = autoFailover,
+                                        killSwitch = killSwitch,
+                                        enableTlsFragment = enableTlsFragment
+                                    )
+                                )
+                            }
+                        )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Multi-Node Failover Pool", color = InkPrimary, fontSize = 13.sp)
-                        Switch(checked = autoFailover, onCheckedChange = { autoFailover = it })
+                        Switch(
+                            checked = autoFailover,
+                            onCheckedChange = {
+                                autoFailover = it
+                                onSaveSettings(
+                                    settings.copy(
+                                        remoteDns = remoteDns,
+                                        directDns = directDns,
+                                        mixedPort = effectivePort,
+                                        autoReconnect = autoReconnect,
+                                        autoFailover = it,
+                                        killSwitch = killSwitch,
+                                        enableTlsFragment = enableTlsFragment
+                                    )
+                                )
+                            }
+                        )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
@@ -1492,7 +1569,35 @@ private fun LogsAndSettingsTab(
                                         mixedPort = effectivePort,
                                         autoReconnect = autoReconnect,
                                         autoFailover = autoFailover,
-                                        killSwitch = it
+                                        killSwitch = it,
+                                        enableTlsFragment = enableTlsFragment
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("TLS Fragment (DPI Bypass)", color = InkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Split TLS ClientHello packets (sing-box only); enable if standard TLS is blocked",
+                                color = InkMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = enableTlsFragment,
+                            onCheckedChange = {
+                                enableTlsFragment = it
+                                onSaveSettings(
+                                    settings.copy(
+                                        remoteDns = remoteDns,
+                                        directDns = directDns,
+                                        mixedPort = effectivePort,
+                                        autoReconnect = autoReconnect,
+                                        autoFailover = autoFailover,
+                                        killSwitch = killSwitch,
+                                        enableTlsFragment = it
                                     )
                                 )
                             }
@@ -1554,7 +1659,8 @@ private fun LogsAndSettingsTab(
                                     mixedPort = effectivePort,
                                     autoReconnect = autoReconnect,
                                     autoFailover = autoFailover,
-                                    killSwitch = killSwitch
+                                    killSwitch = killSwitch,
+                                    enableTlsFragment = enableTlsFragment
                                 )
                             )
                         },
@@ -1616,7 +1722,16 @@ private fun LogsAndSettingsTab(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (settings.shareVpnOnHotspot) "Proxy Active: $primaryHost:$effectivePort" else "Proxy Preview: $primaryHost:$effectivePort",
+                                    text = when {
+                                        settings.shareVpnOnHotspot && settings.engine == CoreEngine.XRAY ->
+                                            "SOCKS5 :$effectivePort · HTTP :${effectivePort + 1} ($primaryHost)"
+                                        settings.shareVpnOnHotspot ->
+                                            "Proxy Active: $primaryHost:$effectivePort"
+                                        settings.engine == CoreEngine.XRAY ->
+                                            "Preview: $primaryHost:$effectivePort (HTTP :${effectivePort + 1})"
+                                        else ->
+                                            "Proxy Preview: $primaryHost:$effectivePort"
+                                    },
                                     color = if (settings.shareVpnOnHotspot) SignalEmerald else InkSecondary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
@@ -1708,7 +1823,7 @@ private fun LogsAndSettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Live Watchdog & sing-box Logs", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Text("Live Watchdog & ${settings.engine.displayName} Logs", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                 TextButton(onClick = onClearLogs) { Text("Clear", color = SignalBlue) }
             }
         }
@@ -1802,6 +1917,7 @@ private fun QrCodeDialog(profile: ServerProfile, onDismiss: () -> Unit) {
 @Composable
 private fun SplashScreenView(
     version: String,
+    engineLabel: String,
     statusText: String,
     startupBlocking: Boolean,
     startupIssues: List<StartupIssue>,
@@ -1826,7 +1942,7 @@ private fun SplashScreenView(
             Spacer(Modifier.height(18.dp))
             Text("DivineVpn", color = InkPrimary, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             Spacer(Modifier.height(4.dp))
-            Text("v$version · sing-box 1.14.7", color = InkMuted, fontSize = 12.sp, style = MonoStyle)
+            Text("v$version · $engineLabel", color = InkMuted, fontSize = 12.sp, style = MonoStyle)
             Spacer(Modifier.height(24.dp))
             if (!startupBlocking) {
                 LinearProgressIndicator(

@@ -610,7 +610,7 @@
         <!-- TAB 5: DIAGNOSTICS & CONFIG -->
         <Grid RowDefinitions="Auto,*,Auto,*" IsVisible="{Binding IsLogsTab}">
           <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-            <TextBlock Text="Live Watchdog &amp; sing-box Event Stream" FontSize="14.5" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding LogsSectionTitle}" FontSize="14.5" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
             <Button Content="Copy Logs" Classes="secondary" Click="OnCopyLogsClick" Padding="10,5" FontSize="12"/>
             <Button Content="Clear" Classes="secondary" Click="OnClearLogsClick" Padding="10,5" FontSize="12"/>
           </StackPanel>
@@ -620,7 +620,7 @@
           </Border>
 
           <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-            <TextBlock Text="Generated sing-box Configuration" FontSize="14.5" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding ConfigSectionTitle}" FontSize="14.5" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
             <Button Content="Copy JSON" Classes="secondary" Click="OnCopyConfigClick" Padding="10,5" FontSize="12"/>
           </StackPanel>
 
@@ -656,7 +656,7 @@
                 <Grid ColumnDefinitions="*,Auto">
                   <StackPanel Grid.Column="0" Spacing="2">
                     <TextBlock Text="Multi-Node Failover Pool" FontWeight="SemiBold" Foreground="#0F172A"/>
-                    <TextBlock Text="Switch to fastest healthy backup server via sing-box urltest if primary stalls" FontSize="12" Foreground="#64748B"/>
+                    <TextBlock Text="Keep backup servers ready and rotate automatically if the active server stalls" FontSize="12" Foreground="#64748B"/>
                   </StackPanel>
                   <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoFailover}"/>
                 </Grid>
@@ -667,6 +667,14 @@
                     <TextBlock Text="Prevent IP leaks by locking internet traffic if VPN drops unexpectedly until Disconnect" FontSize="12" Foreground="#64748B"/>
                   </StackPanel>
                   <ToggleSwitch Grid.Column="1" IsChecked="{Binding KillSwitch}"/>
+                </Grid>
+                <Separator Background="#F1F5F9" Height="1"/>
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="TLS Fragment (DPI Bypass)" FontWeight="SemiBold" Foreground="#0F172A"/>
+                    <TextBlock Text="Split TLS ClientHello packets (sing-box only); enable if standard TLS is blocked" FontSize="12" Foreground="#64748B"/>
+                  </StackPanel>
+                  <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableTlsFragment}"/>
                 </Grid>
                 <Separator Background="#F1F5F9" Height="1"/>
                 <Grid ColumnDefinitions="*,Auto">
@@ -684,16 +692,16 @@
                 <TextBlock Text="Network Ports &amp; DNS Resolvers" FontSize="15.5" FontWeight="Bold" Foreground="#0F172A"/>
                 <Grid ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto">
                   <TextBlock Grid.Row="0" Grid.Column="0" Text="Mixed Proxy Port" VerticalAlignment="Center" Foreground="#475569"/>
-                  <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding MixedPort}" FontFamily="Consolas,Monospace" Margin="0,4"/>
+                  <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding MixedPort, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,Monospace" Margin="0,4"/>
 
                   <TextBlock Grid.Row="1" Grid.Column="0" Text="Clash API Port" VerticalAlignment="Center" Foreground="#475569"/>
-                  <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ClashApiPort}" FontFamily="Consolas,Monospace" Margin="0,4"/>
+                  <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ClashApiPort, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,Monospace" Margin="0,4"/>
 
                   <TextBlock Grid.Row="2" Grid.Column="0" Text="Remote DoH DNS" VerticalAlignment="Center" Foreground="#475569"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding RemoteDns}" FontFamily="Consolas,Monospace" Margin="0,4"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding RemoteDns, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,Monospace" Margin="0,4"/>
 
                   <TextBlock Grid.Row="3" Grid.Column="0" Text="Direct DNS" VerticalAlignment="Center" Foreground="#475569"/>
-                  <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding DirectDns}" FontFamily="Consolas,Monospace" Margin="0,4"/>
+                  <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding DirectDns, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,Monospace" Margin="0,4"/>
                 </Grid>
               </StackPanel>
             </Border>

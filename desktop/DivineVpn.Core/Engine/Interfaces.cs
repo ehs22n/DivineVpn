@@ -5,7 +5,7 @@ namespace DivineVpn.Core.Engine;
 
 public interface ISystemProxyAdapter
 {
-    void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains);
+    void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains, RoutingMode routingMode = RoutingMode.BypassIran);
     void ClearProxy();
     void RecoverOrphanedProxy();
 }

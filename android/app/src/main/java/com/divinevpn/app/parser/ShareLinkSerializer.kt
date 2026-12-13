@@ -10,7 +10,15 @@ import java.util.Base64
 object ShareLinkSerializer {
 
     fun toShareLink(p: ServerProfile): String {
-        if (p.rawShareLink.isNotBlank()) return p.rawShareLink.trim()
+        val raw = p.rawShareLink.trim()
+        if (raw.isNotBlank() &&
+            !raw.startsWith("divine://", ignoreCase = true) &&
+            (p.protocol == ProxyProtocol.RAW_JSON ||
+                (!raw.startsWith("{") && raw.contains("://")) ||
+                (p.protocol == ProxyProtocol.WIREGUARD && raw.contains("[Interface]", ignoreCase = true)))
+        ) {
+            return raw
+        }
 
         return when (p.protocol) {
             ProxyProtocol.VLESS -> buildVless(p)
@@ -79,12 +87,14 @@ object ShareLinkSerializer {
         p.path?.takeIf { it.isNotBlank() }?.let { q["path"] = it }
         p.host?.takeIf { it.isNotBlank() }?.let { q["host"] = it }
         p.serviceName?.takeIf { it.isNotBlank() }?.let { q["serviceName"] = it }
+        p.headerType?.takeIf { it.isNotBlank() }?.let { q["headerType"] = it }
         p.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
         p.alpn?.takeIf { it.isNotBlank() }?.let { q["alpn"] = it }
         p.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
         if (p.allowInsecure) q["allowInsecure"] = "1"
         p.realityPublicKey?.takeIf { it.isNotBlank() }?.let { q["pbk"] = it }
         p.realityShortId?.takeIf { it.isNotBlank() }?.let { q["sid"] = it }
+        p.realitySpiderX?.takeIf { it.isNotBlank() }?.let { q["spx"] = it }
         return "vless://${enc(p.uuid.orEmpty())}@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
     }
 
@@ -98,7 +108,7 @@ object ShareLinkSerializer {
             put("aid", p.alterId.toString())
             put("scy", p.method ?: "auto")
             put("net", p.network.ifBlank { "tcp" })
-            put("type", "none")
+            put("type", p.headerType?.takeIf { it.isNotBlank() } ?: "none")
             put("host", p.host.orEmpty())
             put("path", p.path.orEmpty())
             put("tls", if (p.security.equals("tls", true)) "tls" else "")
@@ -118,12 +128,14 @@ object ShareLinkSerializer {
         p.path?.takeIf { it.isNotBlank() }?.let { q["path"] = it }
         p.host?.takeIf { it.isNotBlank() }?.let { q["host"] = it }
         p.serviceName?.takeIf { it.isNotBlank() }?.let { q["serviceName"] = it }
+        p.headerType?.takeIf { it.isNotBlank() }?.let { q["headerType"] = it }
         p.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
         p.alpn?.takeIf { it.isNotBlank() }?.let { q["alpn"] = it }
         p.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
         if (p.allowInsecure) q["allowInsecure"] = "1"
         p.realityPublicKey?.takeIf { it.isNotBlank() }?.let { q["pbk"] = it }
         p.realityShortId?.takeIf { it.isNotBlank() }?.let { q["sid"] = it }
+        p.realitySpiderX?.takeIf { it.isNotBlank() }?.let { q["spx"] = it }
         return "trojan://${enc(p.password.orEmpty())}@${hostFmt(p.server)}:${p.port}${queryStr(q)}#${enc(p.name)}"
     }
 

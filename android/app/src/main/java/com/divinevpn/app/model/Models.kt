@@ -61,6 +61,7 @@ data class ServerProfile(
     val path: String? = null,
     val host: String? = null,
     val serviceName: String? = null,
+    val headerType: String? = null,
     val security: String = "none",
     val sni: String? = null,
     val alpn: String? = null,
@@ -68,6 +69,7 @@ data class ServerProfile(
     val allowInsecure: Boolean = false,
     val realityPublicKey: String? = null,
     val realityShortId: String? = null,
+    val realitySpiderX: String? = null,
     val obfs: String? = null,
     val obfsPassword: String? = null,
     val upMbps: Int? = null,
@@ -127,6 +129,7 @@ data class ServerProfile(
         putOpt("path", path)
         putOpt("host", host)
         putOpt("serviceName", serviceName)
+        putOpt("headerType", headerType)
         put("security", security)
         putOpt("sni", sni)
         putOpt("alpn", alpn)
@@ -134,6 +137,7 @@ data class ServerProfile(
         put("allowInsecure", allowInsecure)
         putOpt("realityPublicKey", realityPublicKey)
         putOpt("realityShortId", realityShortId)
+        putOpt("realitySpiderX", realitySpiderX)
         putOpt("obfs", obfs)
         putOpt("obfsPassword", obfsPassword)
         putOpt("upMbps", upMbps)
@@ -172,6 +176,7 @@ data class ServerProfile(
             path = j.optString("path").takeIf { it.isNotEmpty() },
             host = j.optString("host").takeIf { it.isNotEmpty() },
             serviceName = j.optString("serviceName").takeIf { it.isNotEmpty() },
+            headerType = j.optString("headerType").takeIf { it.isNotEmpty() },
             security = j.optString("security", "none"),
             sni = j.optString("sni").takeIf { it.isNotEmpty() },
             alpn = j.optString("alpn").takeIf { it.isNotEmpty() },
@@ -179,6 +184,7 @@ data class ServerProfile(
             allowInsecure = j.optBoolean("allowInsecure", false),
             realityPublicKey = j.optString("realityPublicKey").takeIf { it.isNotEmpty() },
             realityShortId = j.optString("realityShortId").takeIf { it.isNotEmpty() },
+            realitySpiderX = j.optString("realitySpiderX").takeIf { it.isNotEmpty() },
             obfs = j.optString("obfs").takeIf { it.isNotEmpty() },
             obfsPassword = j.optString("obfsPassword").takeIf { it.isNotEmpty() },
             upMbps = if (j.has("upMbps") && !j.isNull("upMbps")) j.getInt("upMbps") else null,
@@ -250,6 +256,7 @@ data class AppSettings(
     val autoReconnect: Boolean = true,
     val autoFailover: Boolean = true,
     val killSwitch: Boolean = false,
+    val enableTlsFragment: Boolean = false,
     val shareVpnOnHotspot: Boolean = false,
     val bypassDomains: List<BypassDomainRule> = emptyList(),
     val bypassedPackages: Set<String> = emptySet()
@@ -265,6 +272,7 @@ data class AppSettings(
         put("autoReconnect", autoReconnect)
         put("autoFailover", autoFailover)
         put("killSwitch", killSwitch)
+        put("enableTlsFragment", enableTlsFragment)
         put("shareVpnOnHotspot", shareVpnOnHotspot)
         put("bypassDomains", JSONArray().apply { bypassDomains.forEach { put(it.toJson()) } })
         put("bypassedPackages", JSONArray(bypassedPackages.toList()))
@@ -298,6 +306,7 @@ data class AppSettings(
                 autoReconnect = j.optBoolean("autoReconnect", true),
                 autoFailover = j.optBoolean("autoFailover", true),
                 killSwitch = j.optBoolean("killSwitch", false),
+                enableTlsFragment = j.optBoolean("enableTlsFragment", false),
                 shareVpnOnHotspot = j.optBoolean("shareVpnOnHotspot", false),
                 bypassDomains = domains,
                 bypassedPackages = pkgs

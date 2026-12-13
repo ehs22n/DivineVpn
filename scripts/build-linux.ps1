@@ -16,6 +16,13 @@ if (Test-Path $CoreSrc) {
     Copy-Item $CoreSrc (Join-Path $CoreDst "sing-box") -Force
 }
 
+$XraySrc = Join-Path $Root "core-bin\linux-x64\xray"
+if (Test-Path $XraySrc) {
+    $CoreDst = Join-Path $Out "core"
+    New-Item -ItemType Directory -Force -Path $CoreDst | Out-Null
+    Copy-Item $XraySrc (Join-Path $CoreDst "xray") -Force
+}
+
 $IconSrc = Join-Path $Root "desktop\DivineVpn.Desktop\Assets\divine-logo.png"
 if (Test-Path $IconSrc) {
     Copy-Item $IconSrc (Join-Path $Out "divine-logo.png") -Force

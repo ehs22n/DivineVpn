@@ -22,5 +22,9 @@ if [[ -f "$ROOT/core-bin/$RID/sing-box" ]]; then
   cp "$ROOT/core-bin/$RID/sing-box" "$OUT/core/sing-box"
   chmod +x "$OUT/core/sing-box"
 fi
+if [[ -f "$ROOT/core-bin/$RID/xray" ]]; then
+  cp "$ROOT/core-bin/$RID/xray" "$OUT/core/xray"
+  chmod +x "$OUT/core/xray"
+fi
 chmod +x "$OUT/DivineVpn"
 echo "Linux DivineVpn build ready at $OUT"

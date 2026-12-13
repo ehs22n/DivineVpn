@@ -35,7 +35,7 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
         }
     }
 
-    public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains)
+    public void SetProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains, RoutingMode routingMode = RoutingMode.BypassIran)
     {
         try
         {
@@ -43,10 +43,11 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
         }
         catch { }
 
+        bool bypassIran = routingMode == RoutingMode.BypassIran;
         if (OperatingSystem.IsWindows())
-            SetWindowsProxy(host, port, bypassDomains);
+            SetWindowsProxy(host, port, bypassDomains, bypassIran);
         else if (OperatingSystem.IsLinux())
-            SetLinuxProxy(host, port, bypassDomains);
+            SetLinuxProxy(host, port, bypassDomains, bypassIran);
     }
 
     public void ClearProxy()
@@ -64,7 +65,7 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
     }
 
     [SupportedOSPlatform("windows")]
-    private static void SetWindowsProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains)
+    private static void SetWindowsProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains, bool bypassIran)
     {
         using var key = Registry.CurrentUser.OpenSubKey(
             @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: true);
@@ -75,8 +76,9 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
             "localhost", "127.*", "10.*", "172.16.*", "172.17.*", "172.18.*", "172.19.*",
             "172.20.*", "172.21.*", "172.22.*", "172.23.*", "172.24.*", "172.25.*",
             "172.26.*", "172.27.*", "172.28.*", "172.29.*", "172.30.*", "172.31.*",
-            "192.168.*", "*.ir", "<local>"
+            "192.168.*", "<local>"
         };
+        if (bypassIran) overrides.Add("*.ir");
 
         foreach (var rule in bypassDomains.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Pattern)))
         {
@@ -109,9 +111,10 @@ public sealed class DesktopSystemProxyAdapter : ISystemProxyAdapter
         catch { }
     }
 
-    private static void SetLinuxProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains)
+    private static void SetLinuxProxy(string host, int port, IReadOnlyList<BypassDomainRule> bypassDomains, bool bypassIran)
     {
-        var ignore = new List<string> { "'localhost'", "'127.0.0.0/8'", "'::1'", "'10.0.0.0/8'", "'192.168.0.0/16'", "'*.ir'" };
+        var ignore = new List<string> { "'localhost'", "'127.0.0.0/8'", "'::1'", "'10.0.0.0/8'", "'192.168.0.0/16'" };
+        if (bypassIran) ignore.Add("'*.ir'");
         foreach (var rule in bypassDomains.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Pattern)))
         {
             ignore.Add($"'{rule.Pattern}'");
@@ -482,7 +485,7 @@ public sealed class DesktopCoreProcessRunner : ICoreProcessRunner
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
-        }) ?? throw new InvalidOperationException("Failed to start sing-box process.");
+        }) ?? throw new InvalidOperationException($"Failed to start {(engine == CoreEngine.Xray ? "xray" : "sing-box")} process.");
         AttachProcess(proc, redirectOutput: true);
         return (true, "Started");
     }
@@ -597,7 +600,7 @@ public sealed class DesktopProcessDiscovery : IProcessDiscoveryService
     {
         "svchost", "csrss", "smss", "wininit", "services", "lsass", "dwm", "conhost",
         "fontdrvhost", "sihost", "ctfmon", "taskhostw", "runtimebroker", "searchindexer",
-        "sing-box", "DivineVpn", "idle", "system", "registry"
+        "sing-box", "xray", "DivineVpn", "idle", "system", "registry"
     };
 
     public IReadOnlyList<RunningAppEntry> GetRunningApps()

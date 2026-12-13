@@ -10,25 +10,9 @@ import java.util.Base64
 
 object ShareLinkParser {
 
-    fun parseMany(input: String, subscriptionId: String? = null): List<ServerProfile> =
-        parseManyInternal(input, subscriptionId, allowDivineEnvelope = true)
-
-    private fun parseManyInternal(
-        input: String,
-        subscriptionId: String?,
-        allowDivineEnvelope: Boolean
-    ): List<ServerProfile> {
+    fun parseMany(input: String, subscriptionId: String? = null): List<ServerProfile> {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return emptyList()
-
-        if (allowDivineEnvelope && DivineCodec.isDivinePayload(trimmed) && !trimmed.contains('\n')) {
-            val decrypted = DivineCodec.tryDecrypt(trimmed) ?: return emptyList()
-            return parseManyInternal(decrypted, subscriptionId, allowDivineEnvelope = false).map { p ->
-                if (p.rawShareLink.isNotBlank() && !DivineCodec.isDivinePayload(p.rawShareLink)) {
-                    p.copy(rawShareLink = DivineCodec.encrypt(p.rawShareLink))
-                } else p
-            }
-        }
 
         if (trimmed.contains("[Interface]", ignoreCase = true) &&
             trimmed.contains("[Peer]", ignoreCase = true)
@@ -60,21 +44,9 @@ object ShareLinkParser {
         return out
     }
 
-    fun parseSingleUri(uriText: String, subscriptionId: String? = null): ServerProfile? =
-        parseSingleUriInternal(uriText, subscriptionId, allowDivineEnvelope = true)
-
-    private fun parseSingleUriInternal(
-        uriText: String,
-        subscriptionId: String?,
-        allowDivineEnvelope: Boolean
-    ): ServerProfile? {
+    fun parseSingleUri(uriText: String, subscriptionId: String? = null): ServerProfile? {
         val line = uriText.trim()
         val lower = line.lowercase()
-        if (allowDivineEnvelope && DivineCodec.isDivinePayload(line)) {
-            val decrypted = DivineCodec.tryDecrypt(line) ?: return null
-            val inner = parseSingleUriInternal(decrypted, subscriptionId, allowDivineEnvelope = false) ?: return null
-            return inner.copy(rawShareLink = line)
-        }
         return try {
             val p = when {
                 lower.startsWith("vless://") -> parseVless(line)
@@ -115,13 +87,15 @@ object ShareLinkParser {
             path = q["path"]?.takeIf { it.isNotBlank() },
             host = q["host"]?.takeIf { it.isNotBlank() },
             serviceName = (q["serviceName"] ?: q["servicename"])?.takeIf { it.isNotBlank() },
+            headerType = q["headerType"]?.takeIf { it.isNotBlank() },
             security = sec,
             sni = (q["sni"] ?: q["peer"])?.takeIf { it.isNotBlank() },
             alpn = q["alpn"]?.takeIf { it.isNotBlank() },
             fingerprint = q["fp"]?.takeIf { it.isNotBlank() },
             allowInsecure = isTrue(q["allowInsecure"] ?: q["insecure"]),
             realityPublicKey = q["pbk"]?.takeIf { it.isNotBlank() },
-            realityShortId = q["sid"]?.takeIf { it.isNotBlank() }
+            realityShortId = q["sid"]?.takeIf { it.isNotBlank() },
+            realitySpiderX = q["spx"]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -153,6 +127,7 @@ object ShareLinkParser {
                 network = normalizeNetwork(j.optString("net", "tcp")),
                 path = j.optString("path").takeIf { it.isNotBlank() },
                 host = reqHost,
+                headerType = j.optString("type").takeIf { it.isNotBlank() },
                 security = if (tls == "tls") "tls" else "none",
                 sni = sni,
                 alpn = j.optString("alpn").takeIf { it.isNotBlank() },
@@ -196,13 +171,15 @@ object ShareLinkParser {
             path = q["path"],
             host = q["host"],
             serviceName = q["serviceName"],
+            headerType = q["headerType"]?.takeIf { it.isNotBlank() },
             security = sec,
             sni = (q["sni"] ?: q["peer"] ?: parts.host),
             alpn = q["alpn"],
             fingerprint = q["fp"],
             allowInsecure = isTrue(q["allowInsecure"] ?: q["insecure"]),
             realityPublicKey = q["pbk"],
-            realityShortId = q["sid"]
+            realityShortId = q["sid"],
+            realitySpiderX = q["spx"]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -689,6 +666,7 @@ object ShareLinkParser {
         "websocket", "ws" -> "ws"
         "grpc" -> "grpc"
         "httpupgrade" -> "httpupgrade"
+        "xhttp", "splithttp" -> "xhttp"
         "h2", "http" -> "http"
         else -> "tcp"
     }

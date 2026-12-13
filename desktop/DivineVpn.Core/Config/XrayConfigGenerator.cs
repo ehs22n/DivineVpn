@@ -7,6 +7,28 @@ namespace DivineVpn.Core.Config;
 
 public static class XrayConfigGenerator
 {
+    public static bool IsSupported(ServerProfile profile)
+    {
+        if (profile.Protocol is ProxyProtocol.Vless or ProxyProtocol.Vmess or ProxyProtocol.Trojan
+            or ProxyProtocol.Shadowsocks or ProxyProtocol.Socks or ProxyProtocol.Http or ProxyProtocol.WireGuard)
+        {
+            return true;
+        }
+        if (profile.Protocol == ProxyProtocol.RawJson && !string.IsNullOrWhiteSpace(profile.RawOutboundJson))
+        {
+            try
+            {
+                var node = JsonNode.Parse(profile.RawOutboundJson)?.AsObject();
+                return node != null && node.ContainsKey("protocol");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
     public static string Generate(
         ServerProfile profile,
         AppSettings settings,
@@ -162,7 +184,7 @@ public static class XrayConfigGenerator
             ["outbounds"] = outbounds,
             ["routing"] = new JsonObject
             {
-                ["domainStrategy"] = "IPIfNonMatch",
+                ["domainStrategy"] = "AsIs",
                 ["rules"] = rules
             }
         };

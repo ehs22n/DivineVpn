@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.4.0"
 #endif
 
 [Setup]
@@ -16,7 +16,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 CloseApplications=force
-CloseApplicationsFilter=DivineVpn.exe,sing-box.exe
+CloseApplicationsFilter=DivineVpn.exe,sing-box.exe,xray.exe
 RestartApplications=yes
 SetupIconFile=..\desktop\DivineVpn.Desktop\Assets\divine-logo.ico
 UninstallDisplayIcon={app}\DivineVpn.exe
@@ -44,7 +44,7 @@ Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name="
 Filename: "{app}\DivineVpn.exe"; Description: "{cm:LaunchProgram,DivineVpn}"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/c taskkill /F /IM sing-box.exe >nul 2>&1 & taskkill /F /IM DivineVpn.exe >nul 2>&1 & netsh advfirewall firewall delete rule name=""DivineVpn App"" >nul 2>&1 & netsh advfirewall firewall delete rule name=""DivineVpn sing-box Core"" >nul 2>&1"; Flags: runhidden waituntilterminated; RunOnceId: "CleanupDivineVpn"
+Filename: "{cmd}"; Parameters: "/c taskkill /F /IM sing-box.exe >nul 2>&1 & taskkill /F /IM xray.exe >nul 2>&1 & taskkill /F /IM DivineVpn.exe >nul 2>&1 & netsh advfirewall firewall delete rule name=""DivineVpn App"" >nul 2>&1 & netsh advfirewall firewall delete rule name=""DivineVpn sing-box Core"" >nul 2>&1 & netsh advfirewall firewall delete rule name=""DivineVpn xray Core"" >nul 2>&1"; Flags: runhidden waituntilterminated; RunOnceId: "CleanupDivineVpn"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\DivineVpn\core"

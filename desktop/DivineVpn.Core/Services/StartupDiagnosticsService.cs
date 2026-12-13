@@ -174,13 +174,14 @@ public static class StartupDiagnosticsService
         }
 
         // 5. Core binary availability
-        if (string.IsNullOrWhiteSpace(coreRunner.FindCoreExecutable()))
+        var engineLabel = settings.Engine == CoreEngine.Xray ? "xray" : "sing-box";
+        if (string.IsNullOrWhiteSpace(coreRunner.FindCoreExecutable(settings.Engine)))
         {
             issues.Add(new StartupIssue(
                 "MISSING_CORE",
                 StartupIssueSeverity.Error,
-                "sing-box core binary not found",
-                "core/sing-box is missing. You can download it from Settings after continuing."));
+                $"{engineLabel} core binary not found",
+                $"core/{engineLabel} is missing. You can download it from Settings after continuing."));
         }
 
         // 6. Local port conflict check
@@ -190,8 +191,9 @@ public static class StartupDiagnosticsService
             int clashPort = settings.ClashApiPort > 0 ? settings.ClashApiPort : 19090;
             int mixedPort = settings.MixedPort > 0 ? settings.MixedPort : 10808;
             var busyPorts = new List<int>();
-            if (listeners.Any(ep => ep.Port == clashPort)) busyPorts.Add(clashPort);
+            if (settings.Engine == CoreEngine.SingBox && listeners.Any(ep => ep.Port == clashPort)) busyPorts.Add(clashPort);
             if (listeners.Any(ep => ep.Port == mixedPort)) busyPorts.Add(mixedPort);
+            if (settings.Engine == CoreEngine.Xray && listeners.Any(ep => ep.Port == mixedPort + 1)) busyPorts.Add(mixedPort + 1);
             if (busyPorts.Count > 0)
             {
                 issues.Add(new StartupIssue(
